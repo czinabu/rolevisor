@@ -56,6 +56,15 @@ export default function PrivacyPage() {
         model, or no model.
       </p>
 
+      <h2>Job search</h2>
+      <p>
+        The Job search page sends your search terms (titles, location, keywords, words to hide) and
+        your list of companies to the Rolevisor server, which looks up open jobs on those
+        companies&rsquo; public job boards and on the Remotive and Jobicy feeds, and sends back the
+        ones that match. Your resume, your API key, and your other details are never sent with it,
+        and the server doesn&rsquo;t save your search.
+      </p>
+
       {/* Update this section if analytics or other third-party services are added. */}
       <h2>Analytics and cookies</h2>
       <p>

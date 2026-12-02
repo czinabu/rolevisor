@@ -7,6 +7,7 @@ import { useDueCount } from "@/lib/applications";
 const LINKS = [
   { href: "/tailor", label: "Tailor" },
   { href: "/role-finder", label: "Role finder" },
+  { href: "/job-search", label: "Job search" },
   { href: "/applications", label: "Application log" },
   { href: "/settings", label: "Model settings" },
 ];

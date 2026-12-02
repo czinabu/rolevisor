@@ -25,6 +25,7 @@ No account and no subscription. You pick where the AI runs:
 | 🔗 | **Job links**: paste a Greenhouse, Lever, Ashby, LinkedIn, or company careers link and Rolevisor reads the posting. Screenshots of postings work too | No |
 | ⚡ | **Get everything**: one click makes the tailored resume, cover letter, and advice, then gives you one zip named after the company | Yes |
 | 🧭 | **Role finder**: suggests roles that fit your background, with search links to the big job boards | Yes |
+| 🔎 | **Job search**: live openings from company job boards (Greenhouse, Lever, Ashby) and the Remotive and Jobicy remote feeds, filtered by your titles, location, keywords, and words to hide. Starts from your Role finder titles, and sends any job to Tailor in one click. You always apply yourself | No |
 | 🗂️ | **Application log**: tracks where you applied, what you sent, and when to follow up, with CSV and JSON export | No |
 | 🌗 | **Light and dark themes**, and a layout that works on a phone | |
 
@@ -90,7 +91,7 @@ All taken from the built-in [example](https://rolevisor.vercel.app/example), whi
    - **Skipping the model?** You can still use everything marked "Free, no key needed".
 3. On **Tailor**, add your resume (PDF, Word, text, or paste) and the job posting (a link, the text, or a screenshot), then click **Get everything**. You'll get a summary with the keyword score before and after, the advice worth doing first, and one zip with the resume and cover letter as PDF and Word. Untick "Also write the cover letter and advice" to only tailor the resume. With Claude the three run at the same time; a local model does them one after another.
 4. Applying? Click **Save to log**. The **Application log** keeps the company, date, status, what you sent, and the posting, and reminds you to follow up after a week. **Add to calendar** puts the reminder in your own calendar.
-5. Not sure what to apply for? Open **Role finder**.
+5. Not sure what to apply for? Open **Role finder**, then **Job search** to see live openings for those roles.
 
 Indeed, Glassdoor, and some LinkedIn pages block link reading, so paste the text or a screenshot for those. If something isn't set up right, **Test connection** tells you what to fix in plain English.
 
