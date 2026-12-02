@@ -3,7 +3,7 @@
 import { PageHeader } from "@/components/PageHeader";
 import { Loading } from "@/components/Loading";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { runTask } from "@/lib/ai";
 import { addApplication, newApplication } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
@@ -13,6 +13,7 @@ import { KeyBadge, NoModel } from "@/components/FreeLabel";
 import type { TailorRequest } from "@/lib/tailor";
 import { useSettings } from "@/lib/useSettings";
 import { useStoredState } from "@/lib/useStoredState";
+import { ROLE_FINDER_TITLES_KEY } from "@/lib/searchJobs";
 
 const EMPTY: TailorRequest = {
   resume: "",
@@ -29,6 +30,17 @@ export default function RoleFinderPage() {
   const request = useRequest<RecommendResult>();
   const { busy, error, data: result } = request;
   const [saved, setSaved] = useState<Set<string>>(new Set());
+
+  // Leaves the suggested titles for the Job search page, which starts from them.
+  useEffect(() => {
+    if (!result) return;
+    try {
+      const titles = result.roles.map((r) => r.title).filter(Boolean);
+      localStorage.setItem(ROLE_FINDER_TITLES_KEY, JSON.stringify({ titles }));
+    } catch {
+      // Storage blocked: Job search just starts empty.
+    }
+  }, [result]);
 
   const find = () =>
     request.run(() =>
@@ -55,7 +67,7 @@ export default function RoleFinderPage() {
       <div className="space-y-4">
         <PageHeader title="Find roles that fit you">
           <p className="font-medium text-foreground">
-            Suggests roles that fit your background and links to job searches. It doesn&apos;t list live openings.
+            Suggests roles that fit your background. For live openings, use <Link href="/job-search" className="link">Job search</Link>.
           </p>
           <p>
           Rolevisor reads your resume and the &ldquo;About you&rdquo; details from the{" "}

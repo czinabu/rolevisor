@@ -38,6 +38,7 @@ No environment variables are needed. Claude requests always use the API key ente
 - `src/lib/keywordMatch.ts`: the keyword match score, plain code with no model. `src/lib/skillTerms.ts` is the bundled skills list it looks for; add terms there. `src/components/KeywordMatchCard.tsx` shows it. Tests run with `npm test`.
 - `src/lib/parseResume.ts`: reads PDF and Word files in the browser.
 - `src/lib/structureResume.ts`: sorts an uploaded or pasted resume into headings, entries, and bullets with plain rules (no model), so `src/components/OriginalDownloadCard.tsx` can download it in the templates from `src/lib/resumeDoc.ts`.
+- `src/lib/jobSearch.ts`: the Job search page's plain part: listing types, readers for each source (Greenhouse, Lever, Ashby boards, Remotive, Jobicy), the starter company list, and the criteria filter. `src/lib/fetchJobFeeds.ts` fetches the sources on the server for `src/app/api/job-search/route.ts`; `src/app/job-search/page.tsx` is the page. Searches run when the page opens or on **Search jobs**; nothing runs in the background. Each `JobListing` has a stable `id` and the posting text, for ranking and hiding seen jobs later.
 - `src/lib/bulletCheck.ts`: the free, rule-based bullet check (weak openers, no numbers, passive voice, length, repeated verbs). No model; `src/components/BulletCheckCard.tsx` shows it on the Formatting tab, with missing keywords from `keywordMatch.ts` as gaps.
 
 ## Retaking the README screenshots

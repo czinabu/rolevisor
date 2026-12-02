@@ -9,6 +9,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/example",
     "/guide/api-key",
     "/role-finder",
+    "/job-search",
     "/applications",
     "/settings",
     "/privacy",
