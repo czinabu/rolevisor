@@ -35,6 +35,17 @@ export const FEEDS: Record<FeedId, { label: string; site: string }> = {
   themuse: { label: "The Muse", site: "https://www.themuse.com" },
 };
 
+/**
+ * Feeds that need a free key. The key lives on the server (environment variables), so these are
+ * not a choice on the page: they are searched whenever the keys are set, and skipped otherwise.
+ */
+export type KeyedFeedId = "adzuna" | "usajobs";
+
+export const KEYED_FEEDS: Record<KeyedFeedId, { label: string; site: string }> = {
+  adzuna: { label: "Adzuna", site: "https://www.adzuna.com" },
+  usajobs: { label: "USAJOBS", site: "https://www.usajobs.gov" },
+};
+
 export const ATS_LABELS: Record<Ats, string> = {
   greenhouse: "Greenhouse",
   lever: "Lever",
@@ -656,6 +667,47 @@ export function readTheMuse(data: unknown): JobListing[] {
         postedAt: isoDate(j.publication_date),
         source: "The Muse",
         description: htmlToText(str(j.contents)),
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** api.adzuna.com/v1/api/jobs/<country>/search/1. Mixed remote and on-site, any industry; descriptions are snippets. */
+export function readAdzuna(data: unknown): JobListing[] {
+  return arr((data as Obj)?.results)
+    .map((j) =>
+      listing({
+        id: `adzuna:${str(j.id)}`,
+        title: str(j.title),
+        company: str(((j.company ?? {}) as Obj).display_name),
+        location: str(((j.location ?? {}) as Obj).display_name),
+        url: str(j.redirect_url),
+        postedAt: isoDate(j.created),
+        source: "Adzuna",
+        description: htmlToText(str(j.description)),
+      }),
+    )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** data.usajobs.gov/api/search. US federal government jobs, on-site and remote. */
+export function readUsaJobs(data: unknown): JobListing[] {
+  const items = arr(((((data as Obj)?.SearchResult ?? {}) as Obj).SearchResultItems) as unknown);
+  return items
+    .map((item) => {
+      const d = ((item.MatchedObjectDescriptor ?? {}) as Obj);
+      const details = (((d.UserArea ?? {}) as Obj).Details ?? {}) as Obj;
+      const apply = Array.isArray(d.ApplyURI) ? str(d.ApplyURI[0]) : "";
+      return listing({
+        id: `usajobs:${str(item.MatchedObjectId) || str(d.PositionURI)}`,
+        title: str(d.PositionTitle),
+        company: str(d.OrganizationName),
+        location: str(d.PositionLocationDisplay),
+        remote: str(details.RemoteIndicator).toLowerCase() === "true",
+        url: str(d.PositionURI) || apply,
+        postedAt: isoDate(d.PublicationStartDate),
+        source: "USAJOBS",
+        description: str(details.JobSummary),
       });
     })
     .filter((j): j is JobListing => j !== null);

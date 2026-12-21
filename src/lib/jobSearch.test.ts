@@ -9,6 +9,7 @@ import {
   filterJobs,
   isUndated,
   parseSalary,
+  readAdzuna,
   readArbeitnow,
   titleVariants,
   readAshby,
@@ -19,6 +20,7 @@ import {
   readRemoteOk,
   readRemotive,
   readTheMuse,
+  readUsaJobs,
   splitTerms,
   titleMatches,
   type JobListing,
@@ -121,6 +123,14 @@ describe("readers", () => {
     expect(ok[0]).toMatchObject({ id: "remoteok:1", remote: true, source: "Remote OK" });
     const [m] = readTheMuse({ results: [{ id: 3, name: "Teacher", company: { name: "School" }, locations: [{ name: "Austin, TX" }], refs: { landing_page: "https://www.themuse.com/jobs/x" }, publication_date: "2026-11-30T00:00:00Z", contents: "<p>Teach</p>" }] });
     expect(m).toMatchObject({ id: "themuse:3", company: "School", location: "Austin, TX", remote: false });
+  });
+
+  it("reads Adzuna and USAJOBS", () => {
+    const [a] = readAdzuna({ results: [{ id: "7", title: "Barista", company: { display_name: "Cafe" }, location: { display_name: "Austin, Texas" }, redirect_url: "https://www.adzuna.com/land/7", created: "2026-12-01T00:00:00Z", description: "Make coffee" }] });
+    expect(a).toMatchObject({ id: "adzuna:7", company: "Cafe", location: "Austin, Texas", remote: false });
+    const [u] = readUsaJobs({ SearchResult: { SearchResultItems: [{ MatchedObjectId: "99", MatchedObjectDescriptor: { PositionTitle: "Park Ranger", OrganizationName: "NPS", PositionLocationDisplay: "Denver, Colorado", PositionURI: "https://www.usajobs.gov/job/99", PublicationStartDate: "2026-12-01", UserArea: { Details: { JobSummary: "Guide visitors" } } } }] } });
+    expect(u).toMatchObject({ id: "usajobs:99", title: "Park Ranger", company: "NPS", description: "Guide visitors" });
+    expect([readAdzuna(null), readUsaJobs({})]).toEqual([[], []]);
   });
 
   it("returns nothing for answers that aren't job lists", () => {
