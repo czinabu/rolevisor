@@ -30,6 +30,7 @@ import {
   ATS_LABELS,
   DESCRIPTION_CHARS,
   FEEDS,
+  KEYED_FEEDS,
   MAX_BOARDS,
   MAX_RESULTS,
   STARTER_BOARDS,
@@ -132,7 +133,7 @@ function payRange(min: number, max: number): string {
 
 /** The feed's own site, so listings link back to where they came from (Himalayas and Remote OK ask for it). */
 function feedSite(source: string): string | undefined {
-  return Object.values(FEEDS).find((f) => f.label === source)?.site;
+  return [...Object.values(FEEDS), ...Object.values(KEYED_FEEDS)].find((f) => f.label === source)?.site;
 }
 
 export default function JobSearchPage() {

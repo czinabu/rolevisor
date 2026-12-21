@@ -4,9 +4,11 @@ import {
   ATS_LABELS,
   EMPTY_CRITERIA,
   FEEDS,
+  KEYED_FEEDS,
   MAX_RESULTS,
   filterJobs,
   matchJob,
+  readAdzuna,
   readArbeitnow,
   readAshby,
   readGreenhouse,
@@ -19,6 +21,7 @@ import {
   readRemotive,
   readSmartRecruiters,
   readTheMuse,
+  readUsaJobs,
   readWorkable,
   readWorkday,
   smartRecruitersDetails,
@@ -28,6 +31,7 @@ import {
   type Board,
   type SearchCriteria,
   type FeedId,
+  type KeyedFeedId,
   type JobListing,
   type SearchRequest,
   type SearchResult,
@@ -60,11 +64,11 @@ const HEADERS = { Accept: "application/json", "User-Agent": "Rolevisor job searc
 
 export class SourceError extends Error {}
 
-export async function getJson(url: string, cacheSeconds: number, post?: unknown): Promise<unknown> {
+export async function getJson(url: string, cacheSeconds: number, post?: unknown, extraHeaders?: Record<string, string>): Promise<unknown> {
   let res: Response;
   try {
     res = await fetch(url, {
-      headers: post === undefined ? HEADERS : { ...HEADERS, "Content-Type": "application/json" },
+      headers: { ...HEADERS, ...(post === undefined ? {} : { "Content-Type": "application/json" }), ...extraHeaders },
       signal: AbortSignal.timeout(TIMEOUT_MS),
       ...(post === undefined ? { next: { revalidate: cacheSeconds } } : { method: "POST", body: JSON.stringify(post) }),
     } as RequestInit);
@@ -272,12 +276,63 @@ async function fromFeed(feed: FeedId, titles: string[]): Promise<{ jobs: JobList
   return { jobs, status: { name, ok: true, total: jobs.length } };
 }
 
+/**
+ * Feeds that need a free key, read from the server's environment. A feed whose key isn't set is
+ * left out entirely (not an error), so the page works the same with or without them.
+ *   Adzuna:  ADZUNA_APP_ID and ADZUNA_APP_KEY (optional ADZUNA_COUNTRY, a two-letter code, default "us")
+ *   USAJOBS: USAJOBS_API_KEY and USAJOBS_EMAIL (USAJOBS asks for the email in the request)
+ */
+function keyedRequests(feed: KeyedFeedId, criteria: SearchCriteria): { urls: string[]; headers?: Record<string, string> } | null {
+  const terms = criteria.titles.length ? expandTitles(criteria.titles).slice(0, FEED_TERMS) : [""];
+  const q = encodeURIComponent;
+  if (feed === "adzuna") {
+    const id = process.env.ADZUNA_APP_ID?.trim();
+    const key = process.env.ADZUNA_APP_KEY?.trim();
+    if (!id || !key) return null;
+    const country = /^[a-z]{2}$/i.test(process.env.ADZUNA_COUNTRY?.trim() ?? "") ? process.env.ADZUNA_COUNTRY!.trim().toLowerCase() : "us";
+    const days = criteria.maxAgeDays > 0 ? `&max_days_old=${Math.min(criteria.maxAgeDays, 365)}` : "";
+    const where = criteria.location ? `&where=${q(criteria.location)}` : "";
+    return {
+      urls: terms.map(
+        (t) =>
+          `https://api.adzuna.com/v1/api/jobs/${country}/search/1?app_id=${q(id)}&app_key=${q(key)}&results_per_page=50&content-type=application/json${t ? `&what=${q(t)}` : ""}${where}${days}`,
+      ),
+    };
+  }
+  const key = process.env.USAJOBS_API_KEY?.trim();
+  const email = process.env.USAJOBS_EMAIL?.trim();
+  if (!key || !email) return null;
+  const days = criteria.maxAgeDays > 0 ? `&DatePosted=${Math.min(criteria.maxAgeDays, 60)}` : "";
+  const where = criteria.location ? `&LocationName=${q(criteria.location)}` : "";
+  return {
+    urls: terms.map((t) => `https://data.usajobs.gov/api/search?ResultsPerPage=50${t ? `&Keyword=${q(t)}` : ""}${where}${days}`),
+    headers: { Host: "data.usajobs.gov", "User-Agent": email, "Authorization-Key": key },
+  };
+}
+
+const KEYED_READERS = { adzuna: readAdzuna, usajobs: readUsaJobs };
+
+async function fromKeyedFeed(feed: KeyedFeedId, criteria: SearchCriteria): Promise<{ jobs: JobListing[]; status: SourceStatus } | null> {
+  const request = keyedRequests(feed, criteria);
+  if (!request) return null;
+  const name = KEYED_FEEDS[feed].label;
+  const answers = await Promise.allSettled(request.urls.map((u) => getJson(u, FEED_CACHE_SECONDS, undefined, request.headers)));
+  const jobs = answers.flatMap((a) => (a.status === "fulfilled" ? KEYED_READERS[feed](a.value) : []));
+  const failed = answers.find((a): a is PromiseRejectedResult => a.status === "rejected");
+  if (failed && !answers.some((a) => a.status === "fulfilled")) {
+    // The error text never includes the address, so a key can't leak into the page.
+    return { jobs: [], status: { name, ok: false, total: 0, error: failed.reason instanceof SourceError ? failed.reason.message : "couldn't be read" } };
+  }
+  return { jobs, status: { name, ok: true, total: jobs.length } };
+}
+
 /** Pulls every chosen source at once and returns the openings that fit, best first. */
 export async function searchJobs({ criteria, boards, feeds }: SearchRequest, now: Date = new Date()): Promise<SearchResult> {
   const results = await Promise.all([
     ...boards.map((b) => fromBoard(b, criteria, now)),
     ...feeds.map((f) => fromFeed(f, criteria.titles)),
-  ]);
+    ...(["adzuna", "usajobs"] as const).map((f) => fromKeyedFeed(f, criteria)),
+  ]).then((all) => all.filter((r): r is NonNullable<typeof r> => r !== null));
   const all = results.flatMap((r) => r.jobs);
   const matched = filterJobs(all, criteria, now);
   return { jobs: matched.slice(0, MAX_RESULTS), sources: results.map((r) => r.status), matched: matched.length };

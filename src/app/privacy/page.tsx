@@ -60,7 +60,7 @@ export default function PrivacyPage() {
       <p>
         The Job search page sends your search terms (titles, location, keywords, words to hide) and
         your list of companies to the Rolevisor server, which looks up open jobs on those
-        companies&rsquo; public job boards and on the Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse feeds, and sends back the
+        companies&rsquo; public job boards and on the Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse feeds (plus Adzuna and USAJOBS when Rolevisor has keys for them), and sends back the
         ones that match. Your resume, your API key, and your other details are never sent with it,
         and the server doesn&rsquo;t save your search.
       </p>
