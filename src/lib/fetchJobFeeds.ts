@@ -5,12 +5,16 @@ import {
   FEEDS,
   MAX_RESULTS,
   filterJobs,
+  readArbeitnow,
   readAshby,
   readGreenhouse,
+  readHimalayas,
   readJobicy,
   readLever,
+  readRemoteOk,
   readRemotive,
   expandTitles,
+  readTheMuse,
   type Board,
   type FeedId,
   type JobListing,
@@ -86,16 +90,36 @@ async function fromBoard(b: Board): Promise<{ jobs: JobListing[]; status: Source
 function feedUrls(feed: FeedId, titles: string[]): string[] {
   // With no titles, one general request: the newest openings.
   const terms = titles.length ? expandTitles(titles).slice(0, FEED_TERMS) : [""];
-  return terms.map((t) =>
-    feed === "remotive"
-      ? `https://remotive.com/api/remote-jobs?limit=100${t ? `&search=${encodeURIComponent(t)}` : ""}`
-      : `https://jobicy.com/api/v2/remote-jobs?count=50${t ? `&tag=${encodeURIComponent(t)}` : ""}`,
-  );
+  const q = (t: string) => encodeURIComponent(t);
+  switch (feed) {
+    case "remotive":
+      return terms.map((t) => `https://remotive.com/api/remote-jobs?limit=100${t ? `&search=${q(t)}` : ""}`);
+    case "jobicy":
+      return terms.map((t) => `https://jobicy.com/api/v2/remote-jobs?count=50${t ? `&tag=${q(t)}` : ""}`);
+    case "himalayas":
+      return terms.map((t) => (t ? `https://himalayas.app/jobs/api/search?q=${q(t)}` : "https://himalayas.app/jobs/api?limit=20"));
+    // These can't search by word, so one fresh batch comes back and the page's own filter narrows it.
+    case "arbeitnow":
+      return ["https://www.arbeitnow.com/api/job-board-api"];
+    case "remoteok":
+      return ["https://remoteok.com/api"];
+    case "themuse":
+      return [0, 1, 2].map((p) => `https://www.themuse.com/api/public/jobs?page=${p}`);
+  }
 }
+
+const FEED_READERS = {
+  remotive: readRemotive,
+  jobicy: readJobicy,
+  arbeitnow: readArbeitnow,
+  himalayas: readHimalayas,
+  remoteok: readRemoteOk,
+  themuse: readTheMuse,
+};
 
 async function fromFeed(feed: FeedId, titles: string[]): Promise<{ jobs: JobListing[]; status: SourceStatus }> {
   const name = FEEDS[feed].label;
-  const read = feed === "remotive" ? readRemotive : readJobicy;
+  const read = FEED_READERS[feed];
   const answers = await Promise.allSettled(feedUrls(feed, titles).map((u) => getJson(u, FEED_CACHE_SECONDS)));
   const jobs = answers.flatMap((a) => (a.status === "fulfilled" ? read(a.value) : []));
   const failed = answers.find((a): a is PromiseRejectedResult => a.status === "rejected");

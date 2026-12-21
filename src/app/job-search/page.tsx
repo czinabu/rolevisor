@@ -28,6 +28,7 @@ import {
   boardKey,
   MAX_TERMS,
   daysAgo,
+  isUndated,
   listingPostingText,
   splitTerms,
   type Board,
@@ -46,6 +47,9 @@ interface Form {
   keywords: string;
   exclude: string;
   maxAgeDays: number;
+  /** Minimum yearly pay in US dollars; 0 means no minimum. */
+  minSalary: number;
+  requireSalary: boolean;
   feeds: FeedId[];
   /** Leave out jobs already marked applied (or further along) in the application log. */
   hideApplied: boolean;
@@ -61,7 +65,9 @@ const EMPTY_FORM: Form = {
   keywords: "",
   exclude: "",
   maxAgeDays: 30,
-  feeds: ["remotive", "jobicy"],
+  minSalary: 0,
+  requireSalary: false,
+  feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
   hideApplied: true,
   seeded: false,
 };
@@ -84,6 +90,16 @@ function posted(iso: string): string {
   if (d === 1) return "Posted yesterday";
   if (d < 60) return `Posted ${d} days ago`;
   return `Posted ${Math.round(d / 30)} months ago`;
+}
+
+function payRange(min: number, max: number): string {
+  const k = (n: number) => `$${Math.round(n / 1000)}k`;
+  return min === max ? k(min) : `${k(min)}–${k(max)}`;
+}
+
+/** The feed's own site, so listings link back to where they came from (Himalayas and Remote OK ask for it). */
+function feedSite(source: string): string | undefined {
+  return Object.values(FEEDS).find((f) => f.label === source)?.site;
 }
 
 export default function JobSearchPage() {
@@ -146,6 +162,8 @@ export default function JobSearchPage() {
           keywords: splitTerms(current.keywords),
           exclude: splitTerms(current.exclude),
           maxAgeDays: current.maxAgeDays,
+          minSalary: current.minSalary ?? 0,
+          requireSalary: current.requireSalary ?? false,
         },
         boards,
         feeds: current.feeds,
@@ -280,7 +298,7 @@ export default function JobSearchPage() {
           Searches live openings at the companies you pick and on remote job feeds, and shows the ones that fit.
         </p>
         <p>
-          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and the Remotive and Jobicy feeds each time
+          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse) each time
           you open this page. You always apply yourself, on the company&apos;s own site. Only your search terms are sent,
           never your resume.
         </p>
@@ -382,6 +400,31 @@ export default function JobSearchPage() {
               <option value={0}>Any time</option>
             </select>
           </label>
+          <label className="block space-y-1.5 text-sm">
+            <span className="font-medium">Minimum pay a year</span>
+            <select
+              className="field"
+              value={form.minSalary ?? 0}
+              onChange={(e) => set({ minSalary: Number(e.target.value) })}
+            >
+              <option value={0}>No minimum</option>
+              {[40, 60, 80, 100, 120, 150, 200].map((k) => (
+                <option key={k} value={k * 1000}>
+                  ${k},000 or more
+                </option>
+              ))}
+            </select>
+            {(form.minSalary ?? 0) > 0 && (
+              <label className="flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={form.requireSalary ?? false}
+                  onChange={(e) => set({ requireSalary: e.target.checked })}
+                />
+                Hide jobs that don&apos;t list pay (most don&apos;t)
+              </label>
+            )}
+          </label>
         </div>
 
         <details className="rounded-md border border-line p-3 text-sm">
@@ -391,7 +434,7 @@ export default function JobSearchPage() {
           </summary>
           <div className="mt-3 space-y-4">
             <fieldset className="space-y-2">
-              <legend className="font-medium">Remote job feeds</legend>
+              <legend className="font-medium">Job feeds</legend>
               <div className="flex flex-wrap gap-4">
                 {(Object.keys(FEEDS) as FeedId[]).map((f) => (
                   <label key={f} className="flex items-center gap-2">
@@ -657,7 +700,24 @@ export default function JobSearchPage() {
                     {job.location && <span className="text-muted"> · {job.location}</span>}
                   </p>
                   <p className="text-xs text-muted">
-                    {[posted(job.postedAt), `via ${job.source}`].filter(Boolean).join(" · ")}
+                    {[posted(job.postedAt)].filter(Boolean).join(" · ")}
+                    {posted(job.postedAt) && " · "}
+                    via{" "}
+                    {feedSite(job.source) ? (
+                      <a href={feedSite(job.source)} target="_blank" rel="noreferrer" className="underline">
+                        {job.source}
+                      </a>
+                    ) : (
+                      job.source
+                    )}
+                    {job.salaryMin !== undefined && job.salaryMax !== undefined && (
+                      <span> · {payRange(job.salaryMin, job.salaryMax)}</span>
+                    )}
+                    {isUndated(job) && (
+                      <span className="ml-2 rounded-full border border-line px-2 py-0.5" title="The posting doesn't say when it went up, so it may be old">
+                        Date not listed
+                      </span>
+                    )}
                   </p>
                 </div>
                 {score !== null && (
