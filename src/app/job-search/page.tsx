@@ -53,7 +53,7 @@ const EMPTY_FORM: Form = {
   keywords: "",
   exclude: "",
   maxAgeDays: 30,
-  feeds: ["remotive", "jobicy"],
+  feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
   hideApplied: true,
   seeded: false,
 };
@@ -76,6 +76,11 @@ function posted(iso: string): string {
   if (d === 1) return "Posted yesterday";
   if (d < 60) return `Posted ${d} days ago`;
   return `Posted ${Math.round(d / 30)} months ago`;
+}
+
+/** The feed's own site, so listings link back to where they came from (Himalayas and Remote OK ask for it). */
+function feedSite(source: string): string | undefined {
+  return Object.values(FEEDS).find((f) => f.label === source)?.site;
 }
 
 export default function JobSearchPage() {
@@ -255,7 +260,7 @@ export default function JobSearchPage() {
           Searches live openings at the companies you pick and on remote job feeds, and shows the ones that fit.
         </p>
         <p>
-          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and the Remotive and Jobicy feeds each time
+          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse) each time
           you open this page. You always apply yourself, on the company&apos;s own site. Only your search terms are sent,
           never your resume.
         </p>
@@ -352,7 +357,7 @@ export default function JobSearchPage() {
           </summary>
           <div className="mt-3 space-y-4">
             <fieldset className="space-y-2">
-              <legend className="font-medium">Remote job feeds</legend>
+              <legend className="font-medium">Job feeds</legend>
               <div className="flex flex-wrap gap-4">
                 {(Object.keys(FEEDS) as FeedId[]).map((f) => (
                   <label key={f} className="flex items-center gap-2">
@@ -618,7 +623,16 @@ export default function JobSearchPage() {
                     {job.location && <span className="text-muted"> · {job.location}</span>}
                   </p>
                   <p className="text-xs text-muted">
-                    {[posted(job.postedAt), `via ${job.source}`].filter(Boolean).join(" · ")}
+                    {[posted(job.postedAt)].filter(Boolean).join(" · ")}
+                    {posted(job.postedAt) && " · "}
+                    via{" "}
+                    {feedSite(job.source) ? (
+                      <a href={feedSite(job.source)} target="_blank" rel="noreferrer" className="underline">
+                        {job.source}
+                      </a>
+                    ) : (
+                      job.source
+                    )}
                   </p>
                 </div>
                 {score !== null && (
