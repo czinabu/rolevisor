@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { Loading } from "@/components/Loading";
-import { FreeBadge } from "@/components/FreeLabel";
+import { FreeBadge, KeyBadge } from "@/components/FreeLabel";
 import { BatchKitsPanel } from "@/components/BatchKitsPanel";
 import { MAX_BATCH, companyOf } from "@/lib/batchKits";
 import { rememberJobSource } from "@/lib/jobSource";
@@ -14,7 +14,11 @@ import { useRequest } from "@/lib/useRequest";
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
-import { ROLE_FINDER_TITLES_KEY, searchJobs } from "@/lib/searchJobs";
+import { ROLE_FINDER_TITLES_KEY, checkBoards, searchJobs } from "@/lib/searchJobs";
+import { runTask } from "@/lib/ai";
+import { needsModel } from "@/lib/providers";
+import { useSettings } from "@/lib/useSettings";
+import { candidateBoards, keepChecked, mergeSuggested, type SuggestCompaniesResult } from "@/lib/suggestCompanies";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
 import {
   ATS_LABELS,
@@ -60,6 +64,17 @@ const EMPTY_FORM: Form = {
 
 const PAGE = 25;
 
+interface SavedBoards {
+  /** The person's list, or null for the starter list. */
+  boards: Board[] | null;
+  /** Keys of the boards picked from the resume, so a new pick can replace them. */
+  suggested?: string[];
+  /** Why each picked company suits the person, by board key. */
+  reasons?: Record<string, string>;
+  /** Set once companies have been picked automatically, so it happens only on the first visit. */
+  autoPicked?: boolean;
+}
+
 function readJson<T>(key: string): T | null {
   try {
     const raw = localStorage.getItem(key);
@@ -81,7 +96,11 @@ function posted(iso: string): string {
 export default function JobSearchPage() {
   const router = useRouter();
   const [form, setForm, formLoaded] = useStoredState<Form>("job-helper:job-search", EMPTY_FORM);
-  const [saved, setSaved, boardsLoaded] = useStoredState<{ boards: Board[] | null }>("job-helper:job-boards", { boards: null });
+  const [saved, setSaved, boardsLoaded] = useStoredState<SavedBoards>("job-helper:job-boards", { boards: null });
+  const { settings, loaded: settingsLoaded } = useSettings();
+  const noModel = settingsLoaded && needsModel(settings);
+  const [picking, setPicking] = useState(false);
+  const [pickNote, setPickNote] = useState<{ ok: boolean; text: string } | null>(null);
   const boards = saved.boards ?? STARTER_BOARDS;
   const [seenJobs, setSeenJobs, seenLoaded] = useStoredState<SeenJobs>(SEEN_JOBS_KEY, EMPTY_SEEN);
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
@@ -110,7 +129,7 @@ export default function JobSearchPage() {
 
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
-  function run(current: Form = form) {
+  function run(current: Form = form, list: Board[] = boards) {
     setShown(PAGE);
     return request.run(async () => {
       const found = await searchJobs({
@@ -122,7 +141,7 @@ export default function JobSearchPage() {
           exclude: splitTerms(current.exclude),
           maxAgeDays: current.maxAgeDays,
         },
-        boards,
+        boards: list,
         feeds: current.feeds,
       });
       // Only a search that reached at least one source counts as a visit.
@@ -138,13 +157,64 @@ export default function JobSearchPage() {
     });
   }
 
+  /**
+   * Asks the model for companies that suit the resume and location, keeps the ones whose boards
+   * the server finds, and makes them the list. Returns the new list, or null when nothing changed.
+   * The resume goes only to the person's own model; the server sees just the company names.
+   */
+  async function pickCompanies(current: Form, base: SavedBoards = saved): Promise<Board[] | null> {
+    const inputs = readJson<{ resume?: string; background?: Record<string, unknown> }>("job-helper:inputs") ?? {};
+    const location = current.location.trim() || readJson<{ value?: string }>("job-helper:location")?.value?.trim() || "";
+    setPicking(true);
+    setPickNote(null);
+    try {
+      const answer = await runTask<SuggestCompaniesResult>(settings, "suggestCompanies", {
+        resume: inputs.resume ?? "",
+        background: { targetRole: "", experience: "", skills: "", notes: "", education: [], ...inputs.background },
+        titles: splitTerms(current.titles),
+        location,
+      });
+      const { boards: candidates, reasons } = candidateBoards(answer);
+      if (!candidates.length) throw new Error("none");
+      const checked = await checkBoards(candidates);
+      const kept = keepChecked(checked.boards, checked.statuses);
+      if (!kept.length) {
+        setPickNote({ ok: false, text: "None of the suggested companies' job boards could be found, so the list wasn't changed. Try again, or add companies by link." });
+        setSaved({ ...base, autoPicked: true });
+        return null;
+      }
+      const list = mergeSuggested(base.boards ?? STARTER_BOARDS, base.suggested ?? [], STARTER_BOARDS, kept);
+      setSaved({ boards: list, suggested: kept.map(boardKey), reasons, autoPicked: true });
+      setPickNote({
+        ok: true,
+        text: `Picked ${kept.length} compan${kept.length === 1 ? "y" : "ies"} for your background${location ? ` and ${location}` : ""}. See or change them under "Where to look."`,
+      });
+      return list;
+    } catch (e) {
+      setPickNote({
+        ok: false,
+        text: `Couldn't pick companies from your resume, so the list wasn't changed. ${e instanceof Error && e.message !== "none" ? e.message : "Try again in a minute."}`,
+      });
+      setSaved({ ...base, autoPicked: true });
+      return null;
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function repick() {
+    const list = await pickCompanies(form);
+    if (list && form.titles.trim()) void run(form, list);
+  }
+
   // On first open: fill the titles from Role finder (or the target role on Tailor), then search.
   useEffect(() => {
-    if (!formLoaded || !boardsLoaded || !seenLoaded || ran.current) return;
+    if (!formLoaded || !boardsLoaded || !seenLoaded || !settingsLoaded || ran.current) return;
     ran.current = true;
     const fromRoleFinder = readJson<{ titles?: string[] }>(ROLE_FINDER_TITLES_KEY)?.titles ?? [];
     setRoleFinderTitles(fromRoleFinder);
-    setResume(readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "");
+    const savedResume = readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "";
+    setResume(savedResume);
     let current = form;
     if (!form.seeded && !form.titles.trim()) {
       const target = readJson<{ background?: { targetRole?: string } }>("job-helper:inputs")?.background?.targetRole ?? "";
@@ -152,9 +222,17 @@ export default function JobSearchPage() {
       current = { ...form, titles, seeded: true };
       setForm(current);
     }
+    // The first time someone with a model and a resume opens the page, swap the starter list
+    // for companies picked from their resume. Only once: after that the list is theirs to edit.
+    if (saved.boards === null && !saved.autoPicked && savedResume.trim() && !needsModel(settings)) {
+      void pickCompanies(current).then((list) => {
+        if (current.titles.trim()) void run(current, list ?? boards);
+      });
+      return;
+    }
     if (current.titles.trim()) void run(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formLoaded, boardsLoaded, seenLoaded]);
+  }, [formLoaded, boardsLoaded, seenLoaded, settingsLoaded]);
 
   function addRoleFinderTitles() {
     const titles = splitTerms([form.titles, ...roleFinderTitles].join(","));
@@ -171,13 +249,13 @@ export default function JobSearchPage() {
       setBoardError(`${board.name} is already on the list.`);
       return;
     }
-    setSaved({ boards: [...boards, board] });
+    setSaved({ ...saved, boards: [...boards, board] });
     setBoardLink("");
     setBoardError("");
   }
 
   function removeBoard(board: Board) {
-    setSaved({ boards: boards.filter((b) => boardKey(b) !== boardKey(board)) });
+    setSaved({ ...saved, boards: boards.filter((b) => boardKey(b) !== boardKey(board)) });
   }
 
   function toggleFeed(feed: FeedId) {
@@ -363,13 +441,37 @@ export default function JobSearchPage() {
               </div>
             </fieldset>
             <div className="space-y-2">
-              <p className="font-medium">Company job boards</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-medium">Company job boards</p>
+                {noModel ? (
+                  <KeyBadge />
+                ) : (
+                  <button type="button" className="btn-secondary" disabled={picking || !resume.trim()} onClick={() => void repick()}>
+                    {picking ? "Picking companies..." : saved.suggested?.length ? "Pick again from my resume" : "Pick companies from my resume"}
+                  </button>
+                )}
+              </div>
+              {!noModel && !resume.trim() && (
+                <p className="text-xs text-muted">
+                  Add your resume on the{" "}
+                  <Link href="/tailor" className="link">
+                    Tailor page
+                  </Link>{" "}
+                  to have companies picked for your background.
+                </p>
+              )}
+              {!saved.suggested?.length && saved.boards === null && (
+                <p className="text-xs text-muted">
+                  These are mostly tech companies to start with.
+                  {noModel && " Add a Claude API key or a local model to get companies picked for your field and city instead."}
+                </p>
+              )}
               <ul className="flex flex-wrap gap-2">
                 {boards.map((b) => (
                   <li
                     key={boardKey(b)}
                     className="flex items-center gap-1 rounded-full border border-line py-0.5 pr-1 pl-3 text-xs"
-                    title={`${ATS_LABELS[b.ats]}: ${b.slug}`}
+                    title={saved.reasons?.[boardKey(b)] ?? `${ATS_LABELS[b.ats]}: ${b.slug}`}
                   >
                     {b.name}
                     <button
@@ -408,7 +510,7 @@ export default function JobSearchPage() {
                 Works for companies that hire through Greenhouse, Lever, or Ashby (their job links start with
                 boards.greenhouse.io, jobs.lever.co, or jobs.ashbyhq.com).{" "}
                 {saved.boards !== null && (
-                  <button type="button" className="link" onClick={() => setSaved({ boards: null })}>
+                  <button type="button" className="link" onClick={() => setSaved({ boards: null, autoPicked: true })}>
                     Reset to the starter list
                   </button>
                 )}
@@ -417,8 +519,14 @@ export default function JobSearchPage() {
           </div>
         </details>
 
+        {(picking || pickNote) && (
+          <p className={`text-sm ${pickNote && !pickNote.ok ? "text-bad" : "text-muted"}`} role="status">
+            {picking ? "Picking companies that fit your resume..." : pickNote?.text}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
-          <button className="btn" type="submit" disabled={busy || noSources}>
+          <button className="btn" type="submit" disabled={busy || picking || noSources}>
             {busy ? "Searching..." : "Search jobs"}
           </button>
           {noSources && <span className="text-sm text-muted">Pick at least one company or feed to search.</span>}
@@ -432,6 +540,8 @@ export default function JobSearchPage() {
           onClear={() => setPicked(() => [])}
         />
       )}
+
+      {picking && !busy && <Loading message="Picking companies for you..." hint="Asking your model for employers that fit your resume, then checking their job boards." />}
 
       {busy && <Loading message="Looking up open jobs..." hint="Checking each company's board. This takes a few seconds." />}
 
