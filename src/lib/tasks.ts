@@ -5,6 +5,7 @@ import { formatTask } from "./formatReview";
 import { interviewPrepTask } from "./interviewPrep";
 import { recommendTask } from "./recommend";
 import { suggestCompaniesTask } from "./suggestCompanies";
+import { similarTitlesTask } from "./similarTitles";
 import { suggestionsTask } from "./suggestions";
 import { tailorTask } from "./tailor";
 
@@ -42,6 +43,7 @@ export const TASKS: Record<string, Task<any, any>> = {
   suggestions: suggestionsTask,
   interviewPrep: interviewPrepTask,
   suggestCompanies: suggestCompaniesTask,
+  similarTitles: similarTitlesTask,
 };
 
 export type TaskName = keyof typeof TASKS;

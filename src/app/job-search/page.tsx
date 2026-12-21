@@ -11,6 +11,10 @@ import { MAX_BATCH, companyOf } from "@/lib/batchKits";
 import { rememberJobSource } from "@/lib/jobSource";
 import { STATUSES, findLogged, useApplications, type Application } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
+import { useSettings } from "@/lib/useSettings";
+import { runTask } from "@/lib/ai";
+import { needsModel } from "@/lib/providers";
+import { cleanSimilarTitles, type SimilarTitlesResult } from "@/lib/similarTitles";
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
@@ -26,7 +30,9 @@ import {
   STARTER_BOARDS,
   boardFromLink,
   boardKey,
+  MAX_TERMS,
   daysAgo,
+  isUndated,
   listingPostingText,
   splitTerms,
   type Board,
@@ -38,11 +44,16 @@ import {
 
 interface Form {
   titles: string;
+  /** Also search for titles Claude says mean the same thing. */
+  similar: boolean;
   location: string;
   remote: RemotePreference;
   keywords: string;
   exclude: string;
   maxAgeDays: number;
+  /** Minimum yearly pay in US dollars; 0 means no minimum. */
+  minSalary: number;
+  requireSalary: boolean;
   feeds: FeedId[];
   /** Leave out jobs already marked applied (or further along) in the application log. */
   hideApplied: boolean;
@@ -52,12 +63,15 @@ interface Form {
 
 const EMPTY_FORM: Form = {
   titles: "",
+  similar: false,
   location: "",
   remote: "include",
   keywords: "",
   exclude: "",
   maxAgeDays: 30,
-  feeds: ["remotive", "jobicy"],
+  minSalary: 0,
+  requireSalary: false,
+  feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
   hideApplied: true,
   seeded: false,
 };
@@ -93,6 +107,16 @@ function posted(iso: string): string {
   return `Posted ${Math.round(d / 30)} months ago`;
 }
 
+function payRange(min: number, max: number): string {
+  const k = (n: number) => `$${Math.round(n / 1000)}k`;
+  return min === max ? k(min) : `${k(min)}–${k(max)}`;
+}
+
+/** The feed's own site, so listings link back to where they came from (Himalayas and Remote OK ask for it). */
+function feedSite(source: string): string | undefined {
+  return Object.values(FEEDS).find((f) => f.label === source)?.site;
+}
+
 export default function JobSearchPage() {
   const router = useRouter();
   const [form, setForm, formLoaded] = useStoredState<Form>("job-helper:job-search", EMPTY_FORM);
@@ -126,20 +150,39 @@ export default function JobSearchPage() {
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
+  const { settings, loaded: settingsLoaded } = useSettings();
+  const canAsk = settingsLoaded && !needsModel(settings);
+  const [extraTitles, setExtraTitles] = useState<string[]>([]);
+  const [similarNote, setSimilarNote] = useState("");
 
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
   function run(current: Form = form, list: Board[] = boards) {
     setShown(PAGE);
     return request.run(async () => {
+      let titles = splitTerms(current.titles);
+      let extra: string[] = [];
+      setSimilarNote("");
+      if (current.similar && canAsk && titles.length) {
+        try {
+          const answer = await runTask<SimilarTitlesResult>(settings, "similarTitles", { titles });
+          extra = cleanSimilarTitles(answer, titles).slice(0, Math.max(0, MAX_TERMS - titles.length));
+        } catch {
+          setSimilarNote("Couldn't get similar titles from Claude, so this search used your titles and their common spellings.");
+        }
+      }
+      setExtraTitles(extra);
+      titles = [...titles, ...extra];
       const found = await searchJobs({
         criteria: {
-          titles: splitTerms(current.titles),
+          titles,
           location: current.location.trim(),
           remote: current.remote,
           keywords: splitTerms(current.keywords),
           exclude: splitTerms(current.exclude),
           maxAgeDays: current.maxAgeDays,
+          minSalary: current.minSalary ?? 0,
+          requireSalary: current.requireSalary ?? false,
         },
         boards: list,
         feeds: current.feeds,
@@ -333,7 +376,7 @@ export default function JobSearchPage() {
           Searches live openings at the companies you pick and on remote job feeds, and shows the ones that fit.
         </p>
         <p>
-          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and the Remotive and Jobicy feeds each time
+          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse) each time
           you open this page. You always apply yourself, on the company&apos;s own site. Only your search terms are sent,
           never your resume.
         </p>
@@ -358,13 +401,27 @@ export default function JobSearchPage() {
             onChange={(e) => set({ titles: e.target.value })}
           />
           <span className="flex flex-wrap gap-x-3 text-xs text-muted">
-            <span>Separate titles with commas. A job matches if its title has every word of one of them.</span>
+            <span>Separate titles with commas. A job matches if its title has every word of one of them. Close spellings count too, like Sr for Senior or Developer for Engineer.</span>
             {roleFinderTitles.some((t) => !splitTerms(form.titles).some((f) => f.toLowerCase() === t.toLowerCase())) && (
               <button type="button" className="link" onClick={addRoleFinderTitles}>
                 Add titles from Role finder
               </button>
             )}
           </span>
+          {canAsk ? (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={form.similar} onChange={(e) => set({ similar: e.target.checked })} />
+              <span>Also try similar titles (Claude suggests them on your key, a small cost per search)</span>
+            </label>
+          ) : (
+            <span className="block text-xs text-muted">
+              Want similar titles tried too? <Link href="/settings" className="link">Add a Claude key</Link> to turn it on.
+            </span>
+          )}
+          {extraTitles.length > 0 && (
+            <span className="block text-xs text-muted">Also searched: {extraTitles.join(", ")}</span>
+          )}
+          {similarNote && <span className="block text-xs text-muted">{similarNote}</span>}
         </label>
 
         <div className="grid gap-4 sm:grid-cols-2">
@@ -421,6 +478,31 @@ export default function JobSearchPage() {
               <option value={0}>Any time</option>
             </select>
           </label>
+          <label className="block space-y-1.5 text-sm">
+            <span className="font-medium">Minimum pay a year</span>
+            <select
+              className="field"
+              value={form.minSalary ?? 0}
+              onChange={(e) => set({ minSalary: Number(e.target.value) })}
+            >
+              <option value={0}>No minimum</option>
+              {[40, 60, 80, 100, 120, 150, 200].map((k) => (
+                <option key={k} value={k * 1000}>
+                  ${k},000 or more
+                </option>
+              ))}
+            </select>
+            {(form.minSalary ?? 0) > 0 && (
+              <label className="flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={form.requireSalary ?? false}
+                  onChange={(e) => set({ requireSalary: e.target.checked })}
+                />
+                Hide jobs that don&apos;t list pay (most don&apos;t)
+              </label>
+            )}
+          </label>
         </div>
 
         <details className="rounded-md border border-line p-3 text-sm">
@@ -430,7 +512,7 @@ export default function JobSearchPage() {
           </summary>
           <div className="mt-3 space-y-4">
             <fieldset className="space-y-2">
-              <legend className="font-medium">Remote job feeds</legend>
+              <legend className="font-medium">Job feeds</legend>
               <div className="flex flex-wrap gap-4">
                 {(Object.keys(FEEDS) as FeedId[]).map((f) => (
                   <label key={f} className="flex items-center gap-2">
@@ -728,7 +810,24 @@ export default function JobSearchPage() {
                     {job.location && <span className="text-muted"> · {job.location}</span>}
                   </p>
                   <p className="text-xs text-muted">
-                    {[posted(job.postedAt), `via ${job.source}`].filter(Boolean).join(" · ")}
+                    {[posted(job.postedAt)].filter(Boolean).join(" · ")}
+                    {posted(job.postedAt) && " · "}
+                    via{" "}
+                    {feedSite(job.source) ? (
+                      <a href={feedSite(job.source)} target="_blank" rel="noreferrer" className="underline">
+                        {job.source}
+                      </a>
+                    ) : (
+                      job.source
+                    )}
+                    {job.salaryMin !== undefined && job.salaryMax !== undefined && (
+                      <span> · {payRange(job.salaryMin, job.salaryMax)}</span>
+                    )}
+                    {isUndated(job) && (
+                      <span className="ml-2 rounded-full border border-line px-2 py-0.5" title="The posting doesn't say when it went up, so it may be old">
+                        Date not listed
+                      </span>
+                    )}
                   </p>
                 </div>
                 {score !== null && (
