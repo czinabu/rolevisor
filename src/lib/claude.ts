@@ -5,6 +5,8 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { FriendlyError } from "./errors";
 import { BUDGET_MODEL, type ModelSettings, type TaskWeight } from "./providers";
 import type { Task } from "./tasks";
+import type { SearchCriteria } from "./jobSearch";
+import { WEB_JOB_DOMAINS, WEB_SYSTEM, webSearchLimit, webSearchRequest, type WebUsage } from "./webJobs";
 
 // Claude is called straight from the visitor's browser with their own API
 // key, so the key and the resume never pass through our server. There is no
@@ -154,6 +156,71 @@ export async function readScreenshotWithClaude(
       .trim();
     return text === "NO_TEXT" ? "" : text;
   } catch (error) {
+    throw claudeError(error);
+  }
+}
+
+export interface WebJobSearch {
+  /** Claude's reply, which should be a JSON array of postings. */
+  text: string;
+  /** Every link the web search returned, to check Claude's list against. */
+  resultUrls: string[];
+  model: string;
+  usage: WebUsage;
+}
+
+/**
+ * Looks for openings across the web with Claude's web search tool, limited to the sites
+ * companies take applications on. Only the search terms go to Claude, never the resume.
+ * Picking postings out of search results is light work, so it runs on the quick model.
+ */
+export async function searchWebForJobs(settings: ModelSettings, criteria: SearchCriteria): Promise<WebJobSearch> {
+  const model = modelFor(settings, "light");
+  if (!model) throw new FriendlyError("Pick a model in Model settings first.");
+
+  try {
+    const client = claudeClient(settings);
+    const messages: Anthropic.MessageParam[] = [{ role: "user", content: webSearchRequest(criteria) }];
+    const usage: WebUsage = { inputTokens: 0, outputTokens: 0, searches: 0 };
+    const resultUrls: string[] = [];
+    let text = "";
+    // A long search can pause partway; sending the answer back carries on where it stopped.
+    for (let round = 0; round < 3; round++) {
+      const message = await client.messages.create({
+        model,
+        max_tokens: 8000,
+        system: WEB_SYSTEM,
+        messages,
+        tools: [
+          {
+            type: "web_search_20250305",
+            name: "web_search",
+            max_uses: webSearchLimit(criteria),
+            allowed_domains: WEB_JOB_DOMAINS,
+          },
+        ],
+      });
+      usage.inputTokens +=
+        message.usage.input_tokens + (message.usage.cache_creation_input_tokens ?? 0) + (message.usage.cache_read_input_tokens ?? 0);
+      usage.outputTokens += message.usage.output_tokens;
+      usage.searches += message.usage.server_tool_use?.web_search_requests ?? 0;
+      for (const block of message.content) {
+        if (block.type === "web_search_tool_result" && Array.isArray(block.content)) {
+          for (const r of block.content) resultUrls.push(r.url);
+        }
+        if (block.type === "text") text += block.text;
+      }
+      if (message.stop_reason === "refusal") throw new FriendlyError("Claude declined this search. Try other job titles.");
+      if (message.stop_reason !== "pause_turn") break;
+      messages.push({ role: "assistant", content: message.content });
+    }
+    return { text, resultUrls, model, usage };
+  } catch (error) {
+    if (error instanceof Anthropic.BadRequestError && /web search/i.test(error.message)) {
+      throw new FriendlyError(
+        "Web search is turned off for this API key's organization. An admin can turn it on in the Claude Console.",
+      );
+    }
     throw claudeError(error);
   }
 }

@@ -12,11 +12,18 @@ export interface JobSearchForm {
   keywords: string;
   exclude: string;
   maxAgeDays: number;
+  /** Also search for titles Claude says mean the same thing. */
+  similar: boolean;
+  /** Minimum yearly pay in US dollars; 0 means no minimum. */
+  minSalary: number;
+  requireSalary: boolean;
   feeds: FeedId[];
   /** Leave out jobs already marked applied (or further along) in the application log. */
   hideApplied: boolean;
   /** Set once the titles have been filled in from Role finder or the target role. */
   seeded: boolean;
+  /** Also search the whole web with Claude. Costs the person a few cents, so it's off until they pick it. */
+  webSearch?: boolean;
 }
 
 export const EMPTY_FORM: JobSearchForm = {
@@ -26,7 +33,10 @@ export const EMPTY_FORM: JobSearchForm = {
   keywords: "",
   exclude: "",
   maxAgeDays: 30,
-  feeds: ["remotive", "jobicy"],
+  similar: false,
+  minSalary: 0,
+  requireSalary: false,
+  feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
   hideApplied: true,
   seeded: false,
 };
@@ -41,6 +51,8 @@ export function searchRequestFor(form: JobSearchForm, boards: Board[] | null): S
       keywords: splitTerms(form.keywords),
       exclude: splitTerms(form.exclude),
       maxAgeDays: form.maxAgeDays,
+      minSalary: form.minSalary ?? 0,
+      requireSalary: form.requireSalary ?? false,
     },
     boards: boards ?? STARTER_BOARDS,
     feeds: form.feeds,
