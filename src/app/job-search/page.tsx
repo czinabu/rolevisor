@@ -8,6 +8,7 @@ import { Loading } from "@/components/Loading";
 import { FreeBadge } from "@/components/FreeLabel";
 import { useRequest } from "@/lib/useRequest";
 import { useStoredState } from "@/lib/useStoredState";
+import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
 import { ROLE_FINDER_TITLES_KEY, searchJobs } from "@/lib/searchJobs";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
 import {
@@ -74,6 +75,12 @@ export default function JobSearchPage() {
   const [form, setForm, formLoaded] = useStoredState<Form>("job-helper:job-search", EMPTY_FORM);
   const [saved, setSaved, boardsLoaded] = useStoredState<{ boards: Board[] | null }>("job-helper:job-boards", { boards: null });
   const boards = saved.boards ?? STARTER_BOARDS;
+  const [seenJobs, setSeenJobs, seenLoaded] = useStoredState<SeenJobs>(SEEN_JOBS_KEY, EMPTY_SEEN);
+  const [newIds, setNewIds] = useState<Set<string>>(new Set());
+  const [onlyNew, setOnlyNew] = useState(false);
+  const [isFirst, setIsFirst] = useState(false);
+  const seenRef = useRef(seenJobs);
+  seenRef.current = seenJobs;
   const request = useRequest<SearchResult>();
   const { busy, error, data: result } = request;
   const [shown, setShown] = useState(PAGE);
@@ -88,8 +95,8 @@ export default function JobSearchPage() {
 
   function run(current: Form = form) {
     setShown(PAGE);
-    return request.run(() =>
-      searchJobs({
+    return request.run(async () => {
+      const found = await searchJobs({
         criteria: {
           titles: splitTerms(current.titles),
           location: current.location.trim(),
@@ -100,13 +107,23 @@ export default function JobSearchPage() {
         },
         boards,
         feeds: current.feeds,
-      }),
-    );
+      });
+      // Only a search that reached at least one source counts as a visit.
+      if (found.sources.some((s) => s.ok)) {
+        const update = recordSearch(seenRef.current, found.jobs.map((j) => j.id));
+        seenRef.current = update.next;
+        setSeenJobs(update.next);
+        setNewIds(update.newIds);
+        setIsFirst(update.first);
+        if (update.newIds.size === 0) setOnlyNew(false);
+      }
+      return found;
+    });
   }
 
   // On first open: fill the titles from Role finder (or the target role on Tailor), then search.
   useEffect(() => {
-    if (!formLoaded || !boardsLoaded || ran.current) return;
+    if (!formLoaded || !boardsLoaded || !seenLoaded || ran.current) return;
     ran.current = true;
     const fromRoleFinder = readJson<{ titles?: string[] }>(ROLE_FINDER_TITLES_KEY)?.titles ?? [];
     setRoleFinderTitles(fromRoleFinder);
@@ -120,7 +137,7 @@ export default function JobSearchPage() {
     }
     if (current.titles.trim()) void run(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formLoaded, boardsLoaded]);
+  }, [formLoaded, boardsLoaded, seenLoaded]);
 
   function addRoleFinderTitles() {
     const titles = splitTerms([form.titles, ...roleFinderTitles].join(","));
@@ -172,6 +189,7 @@ export default function JobSearchPage() {
 
   const failed = result?.sources.filter((s) => !s.ok) ?? [];
   const allFailed = !!result && result.sources.length > 0 && failed.length === result.sources.length;
+  const visible = onlyNew ? rows.filter((r) => newIds.has(r.job.id)) : rows;
   const noSources = !boards.length && !form.feeds.length;
 
   return (
@@ -413,6 +431,26 @@ export default function JobSearchPage() {
             </p>
           )}
 
+          {!allFailed && result.jobs.length > 0 && (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3 text-sm">
+              {isFirst ? (
+                <span>Rolevisor will point out new openings the next time you search.</span>
+              ) : newIds.size > 0 ? (
+                <>
+                  <span>
+                    <strong>{newIds.size}</strong> new since last time
+                  </span>
+                  <button type="button" className="link" onClick={() => setOnlyNew(!onlyNew)}>
+                    {onlyNew ? "Show all matches" : "Show only new"}
+                  </button>
+                </>
+              ) : (
+                <span>Nothing new since last time.</span>
+              )}
+              <span className="text-xs text-muted">Your searches and seen jobs are remembered in this browser only.</span>
+            </div>
+          )}
+
           {result.jobs.length > 0 && !scored && (
             <p className="rounded-lg border bg-card p-3 text-sm">
               Add your resume on the{" "}
@@ -433,13 +471,18 @@ export default function JobSearchPage() {
           )}
 
           <ul className="space-y-3">
-            {rows.slice(0, shown).map(({ job, score, missing }) => (
+            {visible.slice(0, shown).map(({ job, score, missing }) => (
               <li key={job.id} className="card space-y-2 p-4">
                 <div className="space-y-0.5">
                   <h3 className="font-semibold tracking-tight">
                     <a href={job.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
                       {job.title}
                     </a>
+                    {newIds.has(job.id) && (
+                      <span className="ml-2 rounded-full bg-good-soft px-2 py-0.5 align-middle text-xs font-medium text-good">
+                        New
+                      </span>
+                    )}
                   </h3>
                   <p className="text-sm">
                     {job.company}
@@ -482,9 +525,9 @@ export default function JobSearchPage() {
             ))}
           </ul>
 
-          {shown < rows.length && (
+          {shown < visible.length && (
             <button type="button" className="btn-secondary w-full" onClick={() => setShown(shown + PAGE)}>
-              Show more ({rows.length - shown} left)
+              Show more ({visible.length - shown} left)
             </button>
           )}
         </section>
