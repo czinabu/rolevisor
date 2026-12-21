@@ -31,7 +31,9 @@ import {
 import { useSettings } from "@/lib/useSettings";
 import { useStoredState } from "@/lib/useStoredState";
 import { SaveToLogCard } from "@/components/SaveToLogCard";
-import { jobSourceFor, type JobSource } from "@/lib/jobSource";
+import { jobSourceFor, rememberJobSource, type JobSource } from "@/lib/jobSource";
+import { parseSentJob } from "@/lib/sendJob";
+import { SendJobSetup } from "@/components/SendJobSetup";
 import { ApplicationKitCard } from "@/components/ApplicationKitCard";
 import { KIT_STEPS, makeApplicationKit, type ApplicationKit, type KitStep } from "@/lib/applicationKit";
 
@@ -90,6 +92,17 @@ export default function TailorPage() {
     "job-helper:inputs",
     EMPTY,
   );
+  // A job sent by the "Send to Rolevisor" bookmarklet arrives in the address's #fragment.
+  const [sentNote, setSentNote] = useState("");
+  useEffect(() => {
+    if (!inputsLoaded) return;
+    const sent = parseSentJob(window.location.hash);
+    if (!sent) return;
+    history.replaceState(null, "", window.location.pathname);
+    rememberJobSource({ link: sent.link, company: "", role: sent.title, jobPosting: sent.text });
+    setInputs((current) => ({ ...current, jobPosting: sent.text }));
+    setSentNote(`Job sent from ${sent.title || sent.link || "another page"}. Give it a quick look: menus or other text from the page can come along.`);
+  }, [inputsLoaded, setInputs]);
   const [tab, setTab] = useState<TabId>("tailor");
   const request = useRequest<Tailored>();
   const { busy: tailoring, error: tailorError, data: tailored } = request;
@@ -383,6 +396,8 @@ export default function TailorPage() {
             text={inputs.jobPosting}
             onChange={(jobPosting) => setInputs({ ...inputs, jobPosting })}
           />
+          {sentNote && <p className="text-xs text-muted">{sentNote}</p>}
+          <SendJobSetup />
         </section>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
