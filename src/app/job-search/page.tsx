@@ -5,18 +5,22 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { Loading } from "@/components/Loading";
-import { FreeBadge } from "@/components/FreeLabel";
+import { FreeBadge, KeyBadge } from "@/components/FreeLabel";
 import { BatchKitsPanel } from "@/components/BatchKitsPanel";
 import { MAX_BATCH, companyOf } from "@/lib/batchKits";
 import { rememberJobSource } from "@/lib/jobSource";
 import { STATUSES, findLogged, useApplications, type Application } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
+import { useSettings } from "@/lib/useSettings";
+import { runTask } from "@/lib/ai";
+import { needsModel } from "@/lib/providers";
+import { cleanSimilarTitles, type SimilarTitlesResult } from "@/lib/similarTitles";
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
-import { ROLE_FINDER_TITLES_KEY, searchJobs } from "@/lib/searchJobs";
+import { ROLE_FINDER_TITLES_KEY, checkBoards, searchJobs } from "@/lib/searchJobs";
+import { candidateBoards, keepChecked, mergeSuggested, type SuggestCompaniesResult } from "@/lib/suggestCompanies";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
-import { useSettings } from "@/lib/useSettings";
 import { searchWebForJobs } from "@/lib/claude";
 import { readJobLink } from "@/lib/readJobLink";
 import { friendlyMessage } from "@/lib/errors";
@@ -30,8 +34,10 @@ import {
   STARTER_BOARDS,
   boardFromLink,
   boardKey,
+  MAX_TERMS,
   daysAgo,
   filterJobs,
+  isUndated,
   listingPostingText,
   splitTerms,
   type Board,
@@ -43,11 +49,16 @@ import {
 
 interface Form {
   titles: string;
+  /** Also search for titles Claude says mean the same thing. */
+  similar: boolean;
   location: string;
   remote: RemotePreference;
   keywords: string;
   exclude: string;
   maxAgeDays: number;
+  /** Minimum yearly pay in US dollars; 0 means no minimum. */
+  minSalary: number;
+  requireSalary: boolean;
   feeds: FeedId[];
   /** Leave out jobs already marked applied (or further along) in the application log. */
   hideApplied: boolean;
@@ -71,12 +82,15 @@ interface WebOutcome {
 
 const EMPTY_FORM: Form = {
   titles: "",
+  similar: false,
   location: "",
   remote: "include",
   keywords: "",
   exclude: "",
   maxAgeDays: 30,
-  feeds: ["remotive", "jobicy"],
+  minSalary: 0,
+  requireSalary: false,
+  feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
   hideApplied: true,
   seeded: false,
 };
@@ -113,6 +127,17 @@ async function withFullText(jobs: JobListing[]): Promise<JobListing[]> {
   return out;
 }
 
+interface SavedBoards {
+  /** The person's list, or null for the starter list. */
+  boards: Board[] | null;
+  /** Keys of the boards picked from the resume, so a new pick can replace them. */
+  suggested?: string[];
+  /** Why each picked company suits the person, by board key. */
+  reasons?: Record<string, string>;
+  /** Set once companies have been picked automatically, so it happens only on the first visit. */
+  autoPicked?: boolean;
+}
+
 function readJson<T>(key: string): T | null {
   try {
     const raw = localStorage.getItem(key);
@@ -131,10 +156,24 @@ function posted(iso: string): string {
   return `Posted ${Math.round(d / 30)} months ago`;
 }
 
+function payRange(min: number, max: number): string {
+  const k = (n: number) => `$${Math.round(n / 1000)}k`;
+  return min === max ? k(min) : `${k(min)}–${k(max)}`;
+}
+
+/** The feed's own site, so listings link back to where they came from (Himalayas and Remote OK ask for it). */
+function feedSite(source: string): string | undefined {
+  return Object.values(FEEDS).find((f) => f.label === source)?.site;
+}
+
 export default function JobSearchPage() {
   const router = useRouter();
   const [form, setForm, formLoaded] = useStoredState<Form>("job-helper:job-search", EMPTY_FORM);
-  const [saved, setSaved, boardsLoaded] = useStoredState<{ boards: Board[] | null }>("job-helper:job-boards", { boards: null });
+  const [saved, setSaved, boardsLoaded] = useStoredState<SavedBoards>("job-helper:job-boards", { boards: null });
+  const { settings, loaded: settingsLoaded } = useSettings();
+  const noModel = settingsLoaded && needsModel(settings);
+  const [picking, setPicking] = useState(false);
+  const [pickNote, setPickNote] = useState<{ ok: boolean; text: string } | null>(null);
   const boards = saved.boards ?? STARTER_BOARDS;
   const [seenJobs, setSeenJobs, seenLoaded] = useStoredState<SeenJobs>(SEEN_JOBS_KEY, EMPTY_SEEN);
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
@@ -160,7 +199,6 @@ export default function JobSearchPage() {
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
-  const { settings, loaded: settingsLoaded } = useSettings();
   // Web search is a Claude tool, so local models can't do it.
   const webReady = settings.provider === "claude" && !!settings.apiKey.trim();
   const webOn = !!form.webSearch && webReady;
@@ -168,21 +206,40 @@ export default function JobSearchPage() {
   // Jobs that came from web search, to label them in the list.
   const [webIds, setWebIds] = useState<Set<string>>(new Set());
 
+  const canAsk = settingsLoaded && !needsModel(settings);
+  const [extraTitles, setExtraTitles] = useState<string[]>([]);
+  const [similarNote, setSimilarNote] = useState("");
+
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
   /** Web search only runs when the person presses Search, never on its own when the page opens. */
-  function run(current: Form = form, useWeb = false) {
+  function run(current: Form = form, list: Board[] = boards, useWeb = false) {
     setShown(PAGE);
     setWeb(null);
     setWebIds(new Set());
     return request.run(async () => {
+      let titles = splitTerms(current.titles);
+      let extra: string[] = [];
+      setSimilarNote("");
+      if (current.similar && canAsk && titles.length) {
+        try {
+          const answer = await runTask<SimilarTitlesResult>(settings, "similarTitles", { titles });
+          extra = cleanSimilarTitles(answer, titles).slice(0, Math.max(0, MAX_TERMS - titles.length));
+        } catch {
+          setSimilarNote("Couldn't get similar titles from Claude, so this search used your titles and their common spellings.");
+        }
+      }
+      setExtraTitles(extra);
+      titles = [...titles, ...extra];
       const criteria = {
-        titles: splitTerms(current.titles),
+        titles,
         location: current.location.trim(),
         remote: current.remote,
         keywords: splitTerms(current.keywords),
         exclude: splitTerms(current.exclude),
         maxAgeDays: current.maxAgeDays,
+        minSalary: current.minSalary ?? 0,
+        requireSalary: current.requireSalary ?? false,
       };
       let outcome: WebOutcome | null = null;
       let webBoards: Board[] = [];
@@ -191,8 +248,8 @@ export default function JobSearchPage() {
         try {
           const answer = await searchWebForJobs(settings, criteria);
           const split = splitWebJobs(readWebJobs(answer.text, answer.resultUrls));
-          const known = new Set(boards.map(boardKey));
-          webBoards = split.boards.filter((b) => !known.has(boardKey(b))).slice(0, Math.max(0, MAX_BOARDS - boards.length));
+          const known = new Set(list.map(boardKey));
+          webBoards = split.boards.filter((b) => !known.has(boardKey(b))).slice(0, Math.max(0, MAX_BOARDS - list.length));
           webOthers = split.others;
           outcome = { extra: 0, companies: [], cost: webSearchCost(answer.model, answer.usage), searches: answer.usage.searches };
         } catch (e) {
@@ -203,7 +260,7 @@ export default function JobSearchPage() {
       // Boards found on the web are read like any other, which gives their full, current
       // postings and drops ones that have closed since the web saw them.
       const [fromFree, fullOthers] = await Promise.all([
-        searchJobs({ criteria, boards: [...boards, ...webBoards], feeds: current.feeds }),
+        searchJobs({ criteria, boards: [...list, ...webBoards], feeds: current.feeds }),
         withFullText(webOthers),
       ]);
       webOthers = fullOthers;
@@ -241,13 +298,64 @@ export default function JobSearchPage() {
     });
   }
 
+  /**
+   * Asks the model for companies that suit the resume and location, keeps the ones whose boards
+   * the server finds, and makes them the list. Returns the new list, or null when nothing changed.
+   * The resume goes only to the person's own model; the server sees just the company names.
+   */
+  async function pickCompanies(current: Form, base: SavedBoards = saved): Promise<Board[] | null> {
+    const inputs = readJson<{ resume?: string; background?: Record<string, unknown> }>("job-helper:inputs") ?? {};
+    const location = current.location.trim() || readJson<{ value?: string }>("job-helper:location")?.value?.trim() || "";
+    setPicking(true);
+    setPickNote(null);
+    try {
+      const answer = await runTask<SuggestCompaniesResult>(settings, "suggestCompanies", {
+        resume: inputs.resume ?? "",
+        background: { targetRole: "", experience: "", skills: "", notes: "", education: [], ...inputs.background },
+        titles: splitTerms(current.titles),
+        location,
+      });
+      const { boards: candidates, reasons } = candidateBoards(answer);
+      if (!candidates.length) throw new Error("none");
+      const checked = await checkBoards(candidates);
+      const kept = keepChecked(checked.boards, checked.statuses);
+      if (!kept.length) {
+        setPickNote({ ok: false, text: "None of the suggested companies' job boards could be found, so the list wasn't changed. Try again, or add companies by link." });
+        setSaved({ ...base, autoPicked: true });
+        return null;
+      }
+      const list = mergeSuggested(base.boards ?? STARTER_BOARDS, base.suggested ?? [], STARTER_BOARDS, kept);
+      setSaved({ boards: list, suggested: kept.map(boardKey), reasons, autoPicked: true });
+      setPickNote({
+        ok: true,
+        text: `Picked ${kept.length} compan${kept.length === 1 ? "y" : "ies"} for your background${location ? ` and ${location}` : ""}. See or change them under "Where to look."`,
+      });
+      return list;
+    } catch (e) {
+      setPickNote({
+        ok: false,
+        text: `Couldn't pick companies from your resume, so the list wasn't changed. ${e instanceof Error && e.message !== "none" ? e.message : "Try again in a minute."}`,
+      });
+      setSaved({ ...base, autoPicked: true });
+      return null;
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function repick() {
+    const list = await pickCompanies(form);
+    if (list && form.titles.trim()) void run(form, list);
+  }
+
   // On first open: fill the titles from Role finder (or the target role on Tailor), then search.
   useEffect(() => {
-    if (!formLoaded || !boardsLoaded || !seenLoaded || ran.current) return;
+    if (!formLoaded || !boardsLoaded || !seenLoaded || !settingsLoaded || ran.current) return;
     ran.current = true;
     const fromRoleFinder = readJson<{ titles?: string[] }>(ROLE_FINDER_TITLES_KEY)?.titles ?? [];
     setRoleFinderTitles(fromRoleFinder);
-    setResume(readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "");
+    const savedResume = readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "";
+    setResume(savedResume);
     let current = form;
     if (!form.seeded && !form.titles.trim()) {
       const target = readJson<{ background?: { targetRole?: string } }>("job-helper:inputs")?.background?.targetRole ?? "";
@@ -255,9 +363,17 @@ export default function JobSearchPage() {
       current = { ...form, titles, seeded: true };
       setForm(current);
     }
+    // The first time someone with a model and a resume opens the page, swap the starter list
+    // for companies picked from their resume. Only once: after that the list is theirs to edit.
+    if (saved.boards === null && !saved.autoPicked && savedResume.trim() && !needsModel(settings)) {
+      void pickCompanies(current).then((list) => {
+        if (current.titles.trim()) void run(current, list ?? boards);
+      });
+      return;
+    }
     if (current.titles.trim()) void run(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formLoaded, boardsLoaded, seenLoaded]);
+  }, [formLoaded, boardsLoaded, seenLoaded, settingsLoaded]);
 
   function addRoleFinderTitles() {
     const titles = splitTerms([form.titles, ...roleFinderTitles].join(","));
@@ -274,13 +390,13 @@ export default function JobSearchPage() {
       setBoardError(`${board.name} is already on the list.`);
       return;
     }
-    setSaved({ boards: [...boards, board] });
+    setSaved({ ...saved, boards: [...boards, board] });
     setBoardLink("");
     setBoardError("");
   }
 
   function removeBoard(board: Board) {
-    setSaved({ boards: boards.filter((b) => boardKey(b) !== boardKey(board)) });
+    setSaved({ ...saved, boards: boards.filter((b) => boardKey(b) !== boardKey(board)) });
   }
 
   function saveWebCompanies(companies: Board[]) {
@@ -365,7 +481,7 @@ export default function JobSearchPage() {
           Searches live openings at the companies you pick and on remote job feeds, and shows the ones that fit.
         </p>
         <p>
-          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and the Remotive and Jobicy feeds each time
+          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse) each time
           you open this page. You always apply yourself, on the company&apos;s own site. Only your search terms are sent,
           never your resume.
         </p>
@@ -378,7 +494,7 @@ export default function JobSearchPage() {
         className="card space-y-4 p-4 sm:p-5"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(form, webOn);
+          void run(form, boards, webOn);
         }}
       >
         <label className="block space-y-1.5 text-sm">
@@ -390,13 +506,27 @@ export default function JobSearchPage() {
             onChange={(e) => set({ titles: e.target.value })}
           />
           <span className="flex flex-wrap gap-x-3 text-xs text-muted">
-            <span>Separate titles with commas. A job matches if its title has every word of one of them.</span>
+            <span>Separate titles with commas. A job matches if its title has every word of one of them. Close spellings count too, like Sr for Senior or Developer for Engineer.</span>
             {roleFinderTitles.some((t) => !splitTerms(form.titles).some((f) => f.toLowerCase() === t.toLowerCase())) && (
               <button type="button" className="link" onClick={addRoleFinderTitles}>
                 Add titles from Role finder
               </button>
             )}
           </span>
+          {canAsk ? (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={form.similar} onChange={(e) => set({ similar: e.target.checked })} />
+              <span>Also try similar titles (Claude suggests them on your key, a small cost per search)</span>
+            </label>
+          ) : (
+            <span className="block text-xs text-muted">
+              Want similar titles tried too? <Link href="/settings" className="link">Add a Claude key</Link> to turn it on.
+            </span>
+          )}
+          {extraTitles.length > 0 && (
+            <span className="block text-xs text-muted">Also searched: {extraTitles.join(", ")}</span>
+          )}
+          {similarNote && <span className="block text-xs text-muted">{similarNote}</span>}
         </label>
 
         <div className="grid gap-4 sm:grid-cols-2">
@@ -453,6 +583,31 @@ export default function JobSearchPage() {
               <option value={0}>Any time</option>
             </select>
           </label>
+          <label className="block space-y-1.5 text-sm">
+            <span className="font-medium">Minimum pay a year</span>
+            <select
+              className="field"
+              value={form.minSalary ?? 0}
+              onChange={(e) => set({ minSalary: Number(e.target.value) })}
+            >
+              <option value={0}>No minimum</option>
+              {[40, 60, 80, 100, 120, 150, 200].map((k) => (
+                <option key={k} value={k * 1000}>
+                  ${k},000 or more
+                </option>
+              ))}
+            </select>
+            {(form.minSalary ?? 0) > 0 && (
+              <label className="flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={form.requireSalary ?? false}
+                  onChange={(e) => set({ requireSalary: e.target.checked })}
+                />
+                Hide jobs that don&apos;t list pay (most don&apos;t)
+              </label>
+            )}
+          </label>
         </div>
 
         <details className="rounded-md border border-line p-3 text-sm">
@@ -462,7 +617,7 @@ export default function JobSearchPage() {
           </summary>
           <div className="mt-3 space-y-4">
             <fieldset className="space-y-2">
-              <legend className="font-medium">Remote job feeds</legend>
+              <legend className="font-medium">Job feeds</legend>
               <div className="flex flex-wrap gap-4">
                 {(Object.keys(FEEDS) as FeedId[]).map((f) => (
                   <label key={f} className="flex items-center gap-2">
@@ -473,13 +628,37 @@ export default function JobSearchPage() {
               </div>
             </fieldset>
             <div className="space-y-2">
-              <p className="font-medium">Company job boards</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-medium">Company job boards</p>
+                {noModel ? (
+                  <KeyBadge />
+                ) : (
+                  <button type="button" className="btn-secondary" disabled={picking || !resume.trim()} onClick={() => void repick()}>
+                    {picking ? "Picking companies..." : saved.suggested?.length ? "Pick again from my resume" : "Pick companies from my resume"}
+                  </button>
+                )}
+              </div>
+              {!noModel && !resume.trim() && (
+                <p className="text-xs text-muted">
+                  Add your resume on the{" "}
+                  <Link href="/tailor" className="link">
+                    Tailor page
+                  </Link>{" "}
+                  to have companies picked for your background.
+                </p>
+              )}
+              {!saved.suggested?.length && saved.boards === null && (
+                <p className="text-xs text-muted">
+                  These are mostly tech companies to start with.
+                  {noModel && " Add a Claude API key or a local model to get companies picked for your field and city instead."}
+                </p>
+              )}
               <ul className="flex flex-wrap gap-2">
                 {boards.map((b) => (
                   <li
                     key={boardKey(b)}
                     className="flex items-center gap-1 rounded-full border border-line py-0.5 pr-1 pl-3 text-xs"
-                    title={`${ATS_LABELS[b.ats]}: ${b.slug}`}
+                    title={saved.reasons?.[boardKey(b)] ?? `${ATS_LABELS[b.ats]}: ${b.slug}`}
                   >
                     {b.name}
                     <button
@@ -518,7 +697,7 @@ export default function JobSearchPage() {
                 Works for companies that hire through Greenhouse, Lever, or Ashby (their job links start with
                 boards.greenhouse.io, jobs.lever.co, or jobs.ashbyhq.com).{" "}
                 {saved.boards !== null && (
-                  <button type="button" className="link" onClick={() => setSaved({ boards: null })}>
+                  <button type="button" className="link" onClick={() => setSaved({ boards: null, autoPicked: true })}>
                     Reset to the starter list
                   </button>
                 )}
@@ -558,8 +737,14 @@ export default function JobSearchPage() {
           </label>
         </div>
 
+        {(picking || pickNote) && (
+          <p className={`text-sm ${pickNote && !pickNote.ok ? "text-bad" : "text-muted"}`} role="status">
+            {picking ? "Picking companies that fit your resume..." : pickNote?.text}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
-          <button className="btn" type="submit" disabled={busy || noSources}>
+          <button className="btn" type="submit" disabled={busy || picking || noSources}>
             {busy ? "Searching..." : "Search jobs"}
           </button>
           {noSources && <span className="text-sm text-muted">Pick at least one company or feed to search.</span>}
@@ -573,6 +758,8 @@ export default function JobSearchPage() {
           onClear={() => setPicked(() => [])}
         />
       )}
+
+      {picking && !busy && <Loading message="Picking companies for you..." hint="Asking your model for employers that fit your resume, then checking their job boards." />}
 
       {busy && (
         <Loading
@@ -815,7 +1002,24 @@ export default function JobSearchPage() {
                     {job.location && <span className="text-muted"> · {job.location}</span>}
                   </p>
                   <p className="text-xs text-muted">
-                    {[posted(job.postedAt), `via ${job.source}`].filter(Boolean).join(" · ")}
+                    {[posted(job.postedAt)].filter(Boolean).join(" · ")}
+                    {posted(job.postedAt) && " · "}
+                    via{" "}
+                    {feedSite(job.source) ? (
+                      <a href={feedSite(job.source)} target="_blank" rel="noreferrer" className="underline">
+                        {job.source}
+                      </a>
+                    ) : (
+                      job.source
+                    )}
+                    {job.salaryMin !== undefined && job.salaryMax !== undefined && (
+                      <span> · {payRange(job.salaryMin, job.salaryMax)}</span>
+                    )}
+                    {isUndated(job) && (
+                      <span className="ml-2 rounded-full border border-line px-2 py-0.5" title="The posting doesn't say when it went up, so it may be old">
+                        Date not listed
+                      </span>
+                    )}
                   </p>
                 </div>
                 {score !== null && (
