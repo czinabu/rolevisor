@@ -142,3 +142,11 @@ export async function searchJobs({ criteria, boards, feeds }: SearchRequest, now
   const matched = filterJobs(all, criteria, now);
   return { jobs: matched.slice(0, MAX_RESULTS), sources: results.map((r) => r.status), matched: matched.length };
 }
+
+/**
+ * Whether each board exists and how many openings it has, in the order given. Used to check
+ * the companies a model suggested before they go on the person's list.
+ */
+export async function checkBoards(boards: Board[]): Promise<SourceStatus[]> {
+  return (await Promise.all(boards.map(fromBoard))).map((r) => r.status);
+}

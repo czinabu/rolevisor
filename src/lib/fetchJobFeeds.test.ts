@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const { searchJobs } = await import("./fetchJobFeeds");
+const { checkBoards, searchJobs } = await import("./fetchJobFeeds");
 import { EMPTY_CRITERIA } from "./jobSearch";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -40,5 +40,26 @@ describe("searchJobs", () => {
     const urls = fetch.mock.calls.map((c) => String(c[0]));
     expect(urls).toContain("https://api.lever.co/v0/postings/gone?mode=json");
     expect(urls).toContain("https://remotive.com/api/remote-jobs?limit=100&search=data%20analyst");
+  });
+});
+
+describe("checkBoards", () => {
+  it("says which boards exist and how many openings each has, in order", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.includes("/acme/")
+          ? Response.json({ jobs: [{ id: 1, title: "Nurse", absolute_url: "https://boards.greenhouse.io/acme/jobs/1" }] })
+          : new Response("nope", { status: 404 }),
+      ),
+    );
+    const statuses = await checkBoards([
+      { ats: "lever", slug: "gone", name: "Gone" },
+      { ats: "greenhouse", slug: "acme", name: "Acme" },
+    ]);
+    expect(statuses.map((s) => [s.ok, s.total])).toEqual([
+      [false, 0],
+      [true, 1],
+    ]);
   });
 });
