@@ -2,39 +2,17 @@
 
 import { useMemo, useState } from "react";
 import { backgroundText } from "@/components/KeywordMatchCard";
-import type { ApplicationKit } from "@/lib/applicationKit";
-import { downloadStem, guessCompany, kitStem } from "@/lib/companyName";
+import { topAdvice, type ApplicationKit } from "@/lib/applicationKit";
+import { guessCompany, kitStem } from "@/lib/companyName";
 import { compareKeywords } from "@/lib/keywordMatch";
-import { normalizeUrl, useProfileLinks } from "@/lib/profileLinks";
-import { addProjectLinks, useProjectLinks } from "@/lib/projectLinks";
-import {
-  TEMPLATES,
-  makeLetterDocx,
-  makeLetterPdf,
-  makeResumeDocx,
-  makeResumePdf,
-  resumeForTemplate,
-  saveBlob,
-  type TemplateId,
-} from "@/lib/resumeDoc";
-import type { SuggestionsResult } from "@/lib/suggestions";
+import { addKitFiles, buildKitFile, kitFileStems, type KitFileFormat, type KitFileKind } from "@/lib/kitFiles";
+import { useProfileLinks } from "@/lib/profileLinks";
+import { useProjectLinks } from "@/lib/projectLinks";
+import { TEMPLATES, saveBlob, type TemplateId } from "@/lib/resumeDoc";
 import type { Background } from "@/lib/tailor";
 import { useRequest } from "@/lib/useRequest";
 
 type Tab = "tailor" | "keywords" | "suggestions" | "letter";
-
-/** The few pieces of advice worth doing first, highest priority first. */
-function topAdvice(s: SuggestionsResult | undefined, count = 3): { title: string; detail: string }[] {
-  if (!s) return [];
-  const rank = (p: string) => (p === "High" ? 0 : p === "Medium" ? 1 : 2);
-  return [
-    ...s.gaps.map((g) => ({ priority: g.priority, title: g.gap, detail: g.howToAddress })),
-    ...s.emphasize.map((e) => ({ priority: e.priority, title: e.point, detail: e.how })),
-    ...s.bullets.map((b) => ({ priority: b.priority, title: `Reword: "${b.original}"`, detail: b.why })),
-  ]
-    .sort((a, b) => rank(a.priority) - rank(b.priority))
-    .slice(0, count);
-}
 
 function Stat({ label, value, note }: { label: string; value: React.ReactNode; note: React.ReactNode }) {
   return (
@@ -84,37 +62,19 @@ export function ApplicationKitCard({
   const [projectLinks] = useProjectLinks();
   const request = useRequest<void>();
 
-  const files = {
-    resume: downloadStem("resume", resume, company),
-    letter: downloadStem("letter", letter, company),
-  };
-
-  async function build(kind: "resume" | "letter", format: "pdf" | "docx"): Promise<Blob> {
-    if (kind === "letter") return format === "pdf" ? makeLetterPdf(letter, template) : makeLetterDocx(letter, template);
-    const urls = {
-      linkedin: normalizeUrl(links.linkedin),
-      github: normalizeUrl(links.github),
-      website: normalizeUrl(links.website),
-    };
-    const body = addProjectLinks(resumeForTemplate(resume), projectLinks);
-    return format === "pdf" ? makeResumePdf(body, template, urls) : makeResumeDocx(body, template, urls);
-  }
+  const inputs = { resume, letter, company, template, links, projectLinks };
+  const files = kitFileStems(inputs);
 
   const describe = () => "Couldn't build the file. Try the other format, or copy the text from its tab.";
-  const one = (kind: "resume" | "letter", format: "pdf" | "docx") =>
-    request.run(async () => saveBlob(await build(kind, format), `${files[kind]}.${format}`), { describe });
+  const one = (kind: KitFileKind, format: KitFileFormat) =>
+    request.run(async () => saveBlob(await buildKitFile(inputs, kind, format), `${files[kind]}.${format}`), { describe });
   // One download instead of four, since browsers ask before letting a page save several files.
   const all = () =>
     request.run(
       async () => {
         const { default: JSZip } = await import("jszip");
         const zip = new JSZip();
-        const kinds = letter.trim() ? (["resume", "letter"] as const) : (["resume"] as const);
-        for (const kind of kinds) {
-          for (const format of ["pdf", "docx"] as const) {
-            zip.file(`${files[kind]}.${format}`, await build(kind, format));
-          }
-        }
+        await addKitFiles(zip, inputs);
         saveBlob(await zip.generateAsync({ type: "blob" }), `${kitStem(resume, company)}.zip`);
       },
       { describe },
