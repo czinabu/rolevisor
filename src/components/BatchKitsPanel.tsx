@@ -289,9 +289,9 @@ export function BatchKitsPanel({
         {local
           ? "On a local model the jobs run one at a time, so this can take a while. "
           : `Each job is three requests on your own key, ${COST_ESTIMATE.fullApplication} on the default models. Two jobs run at a time. `}
-        Keep this tab open until it finishes. Each finished kit goes to your{" "}
-        <Link href="/applications" className="link">
-          application log
+        Keep this tab open until it finishes. Each finished kit goes to{" "}
+        <Link href="/applications#ready" className="link">
+          Applications
         </Link>{" "}
         as &ldquo;Ready to apply&rdquo;, with its resume, cover letter, and job link.
       </p>
@@ -326,13 +326,16 @@ export function BatchKitsPanel({
               blocked, so download {unlogged === 1 ? "it" : "them"} below.
             </span>
           ) : (
-            <>
-              {finished} job{finished === 1 ? " is" : "s are"} in your{" "}
-              <Link href="/applications" className="link">
-                application log
+            <span className="flex flex-col gap-3 rounded-lg border border-accent bg-accent-soft p-3 sm:flex-row sm:items-center">
+              <span className="flex-1">
+                {running
+                  ? `${finished} ready so far. They're waiting in Applications, with the resume and cover letter for each.`
+                  : `All set: ${finished} job${finished === 1 ? " is" : "s are"} ready to apply, with the resume and cover letter for each.`}
+              </span>
+              <Link href="/applications#ready" className="btn shrink-0 text-center">
+                Start applying
               </Link>
-              , ready to apply. Tap &ldquo;I applied&rdquo; there after you send each one.
-            </>
+            </span>
           )}
         </p>
       )}

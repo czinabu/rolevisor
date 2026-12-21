@@ -8,7 +8,7 @@ import { Loading } from "@/components/Loading";
 import { FreeBadge, KeyBadge } from "@/components/FreeLabel";
 import { BatchKitsPanel } from "@/components/BatchKitsPanel";
 import { MAX_BATCH, companyOf } from "@/lib/batchKits";
-import { rememberJobSource } from "@/lib/jobSource";
+import { FROM_SEARCH_KEY, rememberJobSource } from "@/lib/jobSource";
 import { STATUSES, findLogged, useApplications, type Application } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
 import { useSettings } from "@/lib/useSettings";
@@ -173,6 +173,7 @@ export default function JobSearchPage() {
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
+  const readyCount = apps.filter((a) => a.status === "ready").length;
   // Web search is a Claude tool, so local models can't do it.
   const webReady = settings.provider === "claude" && !!settings.apiKey.trim();
   const webOn = !!form.webSearch && webReady;
@@ -425,6 +426,8 @@ export default function JobSearchPage() {
       rememberJobSource({ link: job.url, company: companyOf(job), role: job.title, jobPosting });
       // Tailor starts the run itself when it has a model and a resume.
       sessionStorage.setItem("job-helper:auto-tailor", "1");
+      // Lets Tailor offer a way back to these results for this job.
+      sessionStorage.setItem(FROM_SEARCH_KEY, jobPosting);
     } catch {
       request.fail("Couldn't hand the job to the Tailor page. Browser storage may be blocked.");
       return;
@@ -495,6 +498,30 @@ export default function JobSearchPage() {
           <FreeBadge />
         </p>
       </PageHeader>
+
+      <ol className="grid gap-2 text-sm sm:grid-cols-3" aria-label="How it works">
+        {[
+          "Search, then tick the jobs you like",
+          "Make kits: a tailored resume and cover letter for each",
+          "Apply from your Ready to apply list",
+        ].map((step, i) => (
+          <li key={step} className="flex items-baseline gap-2 rounded-lg border border-line px-3 py-2">
+            <span className="font-semibold text-accent tabular-nums">{i + 1}</span>
+            <span>{step}</span>
+          </li>
+        ))}
+      </ol>
+
+      {readyCount > 0 && (
+        <div className="card flex flex-col gap-3 border-accent p-4 text-sm sm:flex-row sm:items-center">
+          <span className="flex-1">
+            {readyCount} job{readyCount === 1 ? " is" : "s are"} ready to apply, with the resume and cover letter made.
+          </span>
+          <Link href="/applications#ready" className="btn shrink-0 text-center">
+            Start applying
+          </Link>
+        </div>
+      )}
 
       <form
         className="card space-y-4 p-4 sm:p-5"
@@ -1019,9 +1046,9 @@ export default function JobSearchPage() {
                     )}
                     {logged.has(job.id) && (
                       <Link
-                        href="/applications"
+                        href={logged.get(job.id)!.status === "ready" ? "/applications#ready" : `/applications#app-${logged.get(job.id)!.id}`}
                         className="ml-2 rounded-full border border-line px-2 py-0.5 align-middle text-xs font-medium text-muted hover:text-foreground"
-                        title="Open your application log"
+                        title="Open it in Applications"
                       >
                         In your log: {STATUSES[logged.get(job.id)!.status]}
                       </Link>

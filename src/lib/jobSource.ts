@@ -4,6 +4,9 @@
  */
 export const JOB_SOURCE_KEY = "job-helper:job-source";
 
+/** sessionStorage: the posting last sent from Find jobs, so Tailor can link back to the results. */
+export const FROM_SEARCH_KEY = "job-helper:from-search";
+
 export interface JobSource {
   link: string;
   company: string;

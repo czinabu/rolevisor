@@ -31,7 +31,7 @@ import {
 import { useSettings } from "@/lib/useSettings";
 import { useStoredState } from "@/lib/useStoredState";
 import { SaveToLogCard } from "@/components/SaveToLogCard";
-import { jobSourceFor, rememberJobSource, type JobSource } from "@/lib/jobSource";
+import { FROM_SEARCH_KEY, jobSourceFor, rememberJobSource, type JobSource } from "@/lib/jobSource";
 import { parseSentJob } from "@/lib/sendJob";
 import { SendJobSetup } from "@/components/SendJobSetup";
 import { ApplicationKitCard } from "@/components/ApplicationKitCard";
@@ -126,6 +126,16 @@ export default function TailorPage() {
   // The job's company, title, and link when it came from Job search or a read link.
   const [source, setSource] = useState<JobSource | null>(null);
   useEffect(() => setSource(jobSourceFor(inputs.jobPosting)), [inputs.jobPosting]);
+  // Whether this job was sent here from Find jobs, to offer a way back to the results.
+  const [fromSearch, setFromSearch] = useState(false);
+  useEffect(() => {
+    try {
+      const sent = sessionStorage.getItem(FROM_SEARCH_KEY);
+      setFromSearch(!!sent && sent === inputs.jobPosting);
+    } catch {
+      setFromSearch(false);
+    }
+  }, [inputs.jobPosting]);
 
   const setBackground = (patch: Partial<Background>) =>
     setInputs({ ...inputs, background: { ...inputs.background, ...patch } });
@@ -205,6 +215,11 @@ export default function TailorPage() {
   return (
     <div className="space-y-10">
       <div className="space-y-4">
+        {fromSearch && (
+          <Link href="/job-search" className="link text-sm">
+            &larr; Back to your job results
+          </Link>
+        )}
         <PageHeader title="Tailor your resume to a job">
           <p>
             Two steps: add your details, then see your results. Paste a job link and one click

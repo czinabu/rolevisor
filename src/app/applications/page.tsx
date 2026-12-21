@@ -4,6 +4,7 @@ import { DownloadPanel } from "@/components/DownloadPanel";
 import { FollowUpPanel } from "@/components/FollowUpPanel";
 import { InterviewPrepCard } from "@/components/InterviewPrepCard";
 import { PageHeader } from "@/components/PageHeader";
+import { READY_STEPS, ReadyToApplyList } from "@/components/ReadyToApplyList";
 import { useEffect, useRef, useState } from "react";
 import { loadPrep, type InterviewPrepResult } from "@/lib/interviewPrep";
 import { useSettings } from "@/lib/useSettings";
@@ -27,6 +28,9 @@ import {
   safeUrl,
 } from "@/lib/applications";
 
+/** Interview prep shows on entries that could still lead to an interview, not on ones waiting to be sent or closed. */
+const PREP_STATUSES: readonly ApplicationStatus[] = ["applied", "heard_back", "interview", "offer"];
+
 export default function ApplicationsPage() {
   const [apps, setApps, loaded] = useApplications();
   const [filter, setFilter] = useState<ApplicationStatus | "all">("all");
@@ -46,6 +50,31 @@ export default function ApplicationsPage() {
   const shown = apps.filter((a) => filter === "all" || a.status === filter);
   const due = apps.filter((a) => isDue(a));
   const ready = apps.filter((a) => a.status === "ready");
+  const interviews = apps.filter((a) => a.status === "interview");
+  // Interview prep sections that are open, and the entry a link from another page pointed to.
+  const [openPrep, setOpenPrep] = useState<Set<string>>(new Set());
+  const [focused, setFocused] = useState("");
+
+  /** Opens an entry's interview prep and scrolls to it. */
+  function showPrep(id: string) {
+    setFilter("all");
+    setOpenPrep((prev) => new Set(prev).add(id));
+    setFocused(id);
+    requestAnimationFrame(() => document.getElementById(`app-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  // Links from Today, Find jobs and Tailor point at #ready, #interviews, #app-<id> or #prep-<id>.
+  // The list draws after the page loads, so scroll once it's there.
+  const jumped = useRef(false);
+  useEffect(() => {
+    if (!loaded || jumped.current) return;
+    jumped.current = true;
+    const hash = decodeURIComponent(window.location.hash.slice(1));
+    if (!hash) return;
+    if (hash.startsWith("prep-")) return showPrep(hash.slice(5));
+    if (hash.startsWith("app-")) setFocused(hash.slice(4));
+    requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
+  }, [loaded]);
 
   function save(app: Application) {
     const exists = apps.some((a) => a.id === app.id);
@@ -74,62 +103,20 @@ export default function ApplicationsPage() {
         </p>
       </PageHeader>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <button className="btn" onClick={() => setEditing(newApplication())}>
-          Add application
-        </button>
-        <select
-          className="field w-auto"
-          aria-label="Show"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value as ApplicationStatus | "all")}
+      {ready.length > 0 && (
+        <section
+          id="ready"
+          className="card scroll-mt-20 space-y-3 border-accent p-4 text-sm"
+          aria-labelledby="ready-heading"
         >
-          <option value="all">All statuses</option>
-          {Object.entries(STATUSES).map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <div className="flex flex-wrap gap-2 sm:ml-auto">
-          <button
-            className="btn-secondary"
-            disabled={apps.length === 0}
-            onClick={() => download("job-applications.csv", toCsv(apps), "text/csv")}
-          >
-            Download CSV
-          </button>
-          <button
-            className="btn-secondary"
-            disabled={apps.length === 0}
-            onClick={() =>
-              download("job-applications.json", JSON.stringify(apps, null, 2), "application/json")
-            }
-          >
-            Download JSON
-          </button>
-          <button className="btn-secondary" onClick={() => fileRef.current?.click()}>
-            Import
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".csv,.json"
-            hidden
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) importFile(f);
-              e.target.value = "";
-            }}
-          />
-        </div>
-      </div>
-
-      {message && (
-        <p role="status" className="text-sm text-muted">
-          {message}
-        </p>
+          <h2 id="ready-heading" className="font-medium">
+            Ready to apply ({ready.length})
+          </h2>
+          <p className="text-muted">{READY_STEPS}</p>
+          <ReadyToApplyList apps={ready} onApplied={setReminder} />
+        </section>
       )}
+
       {due.length > 0 && (
         <section className="card space-y-3 border-accent p-4 text-sm" aria-labelledby="due-heading">
           <h2 id="due-heading" className="font-medium">
@@ -179,47 +166,90 @@ export default function ApplicationsPage() {
         </section>
       )}
 
-      {ready.length > 0 && (
-        <section className="card space-y-3 p-4 text-sm" aria-labelledby="ready-heading">
-          <h2 id="ready-heading" className="font-medium">
-            Ready to apply ({ready.length})
+      {reminder && <FollowUpPanel app={reminder} onClose={() => setReminder(null)} />}
+
+      {interviews.length > 0 && (
+        <section id="interviews" className="card scroll-mt-20 space-y-3 p-4 text-sm" aria-labelledby="interviews-heading">
+          <h2 id="interviews-heading" className="font-medium">
+            Interviews ({interviews.length})
           </h2>
-          <p className="text-muted">
-            Your resume and cover letter are saved with each one below. Open the job, apply on the company&apos;s site,
-            then tap &ldquo;I applied&rdquo; and Rolevisor will remind you to follow up in a week.
-          </p>
+          <p className="text-muted">Likely questions, answers drawn from your resume, and questions to ask them.</p>
           <ul className="space-y-2">
-            {ready.map((a) => (
+            {interviews.map((a) => (
               <li key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-2">
                 <span>
                   <span className="font-medium">{a.role || "Untitled role"}</span>
                   {a.company && <span className="text-muted"> at {a.company}</span>}
                 </span>
-                <span className="flex flex-wrap gap-2 sm:ml-auto">
-                  {a.link && (
-                    <a className="btn-secondary" href={safeUrl(a.link)} target="_blank" rel="noreferrer">
-                      Open the job
-                    </a>
-                  )}
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      const sent = markApplied(a);
-                      save(sent);
-                      setReminder(sent);
-                    }}
-                  >
-                    I applied
-                  </button>
-                </span>
+                <button className="btn sm:ml-auto" onClick={() => showPrep(a.id)}>
+                  {preps[a.id] ? "See interview prep" : "Prepare for this interview"}
+                </button>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      {reminder && <FollowUpPanel app={reminder} onClose={() => setReminder(null)} />}
+      <h2 className="pt-2 text-lg font-semibold tracking-tight">All applications</h2>
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="btn" onClick={() => setEditing(newApplication())}>
+          Add application
+        </button>
+        <select
+          className="field w-auto"
+          aria-label="Show"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value as ApplicationStatus | "all")}
+        >
+          <option value="all">All statuses</option>
+          {Object.entries(STATUSES).map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <details className="text-sm sm:ml-auto">
+          <summary className="cursor-pointer text-muted hover:text-foreground">Backup and import</summary>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              className="btn-secondary"
+              disabled={apps.length === 0}
+              onClick={() => download("job-applications.csv", toCsv(apps), "text/csv")}
+            >
+              Download CSV
+            </button>
+            <button
+              className="btn-secondary"
+              disabled={apps.length === 0}
+              onClick={() =>
+                download("job-applications.json", JSON.stringify(apps, null, 2), "application/json")
+              }
+            >
+              Download JSON
+            </button>
+            <button className="btn-secondary" onClick={() => fileRef.current?.click()}>
+              Import
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,.json"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) importFile(f);
+                e.target.value = "";
+              }}
+            />
+          </div>
+        </details>
+      </div>
 
+      {message && (
+        <p role="status" className="text-sm text-muted">
+          {message}
+        </p>
+      )}
       {editing && <Editor app={editing} onSave={save} onCancel={() => setEditing(null)} />}
 
       {loaded && apps.length === 0 && !editing && (
@@ -233,7 +263,7 @@ export default function ApplicationsPage() {
         {shown.map((a) => {
           const late = isDue(a);
           return (
-            <li key={a.id} className="card p-4 text-sm">
+            <li key={a.id} id={`app-${a.id}`} className={`card scroll-mt-20 p-4 text-sm ${focused === a.id ? "border-accent" : ""}`}>
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span className="font-medium">{a.role || "Untitled role"}</span>
                 <span className="text-muted">{a.company}</span>
@@ -248,6 +278,7 @@ export default function ApplicationsPage() {
                     const next = leaving ? { ...markApplied(a), status } : { ...a, status };
                     save(next);
                     if (leaving && status === "applied") setReminder(next);
+                    if (status === "interview") showPrep(a.id);
                   }}
                 >
                   {Object.entries(STATUSES).map(([v, l]) => (
@@ -286,18 +317,34 @@ export default function ApplicationsPage() {
               </p>
               {a.notes && <p className="mt-2 whitespace-pre-wrap">{a.notes}</p>}
               <SavedFiles app={a} />
-              <details className="mt-3 rounded-md border border-line px-3 py-2">
-                <summary className="cursor-pointer font-medium">Interview prep</summary>
-                <div className="mt-2">
-                  <InterviewPrepCard
-                    app={a}
-                    resume={a.resume || tailorInputs.resume}
-                    background={tailorInputs.background}
-                    settings={settings}
-                    initial={preps[a.id]}
-                  />
-                </div>
-              </details>
+              {PREP_STATUSES.includes(a.status) && (
+                <details
+                  id={`prep-${a.id}`}
+                  className="mt-3 scroll-mt-20 rounded-md border border-line px-3 py-2"
+                  open={openPrep.has(a.id)}
+                  onToggle={(e) => {
+                    const open = (e.currentTarget as HTMLDetailsElement).open;
+                    setOpenPrep((prev) => {
+                      if (open === prev.has(a.id)) return prev;
+                      const next = new Set(prev);
+                      if (open) next.add(a.id);
+                      else next.delete(a.id);
+                      return next;
+                    });
+                  }}
+                >
+                  <summary className="cursor-pointer font-medium">Interview prep</summary>
+                  <div className="mt-2">
+                    <InterviewPrepCard
+                      app={a}
+                      resume={a.resume || tailorInputs.resume}
+                      background={tailorInputs.background}
+                      settings={settings}
+                      initial={preps[a.id]}
+                    />
+                  </div>
+                </details>
+              )}
               <div className="mt-2 flex gap-4 text-xs">
                 <button className="link" onClick={() => setEditing(a)}>
                   Edit
