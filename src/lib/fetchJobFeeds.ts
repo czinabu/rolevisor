@@ -10,6 +10,7 @@ import {
   readJobicy,
   readLever,
   readRemotive,
+  expandTitles,
   type Board,
   type FeedId,
   type JobListing,
@@ -27,8 +28,8 @@ const TIMEOUT_MS = 10_000;
 const MAX_BYTES = 20 * 1024 * 1024;
 const BOARD_CACHE_SECONDS = 15 * 60;
 const FEED_CACHE_SECONDS = 60 * 60;
-/** The feeds search by one term at a time, so only the first few titles go to them. */
-const FEED_TERMS = 4;
+/** The feeds search by one term at a time, so each title (and its variants) is its own request. */
+const FEED_TERMS = 12;
 
 const HEADERS = { Accept: "application/json", "User-Agent": "Rolevisor job search (+https://rolevisor.vercel.app)" };
 
@@ -84,7 +85,7 @@ async function fromBoard(b: Board): Promise<{ jobs: JobListing[]; status: Source
 
 function feedUrls(feed: FeedId, titles: string[]): string[] {
   // With no titles, one general request: the newest openings.
-  const terms = titles.length ? titles.slice(0, FEED_TERMS) : [""];
+  const terms = titles.length ? expandTitles(titles).slice(0, FEED_TERMS) : [""];
   return terms.map((t) =>
     feed === "remotive"
       ? `https://remotive.com/api/remote-jobs?limit=100${t ? `&search=${encodeURIComponent(t)}` : ""}`

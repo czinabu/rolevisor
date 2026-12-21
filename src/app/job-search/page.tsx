@@ -11,6 +11,10 @@ import { MAX_BATCH, companyOf } from "@/lib/batchKits";
 import { rememberJobSource } from "@/lib/jobSource";
 import { STATUSES, findLogged, useApplications, type Application } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
+import { useSettings } from "@/lib/useSettings";
+import { runTask } from "@/lib/ai";
+import { needsModel } from "@/lib/providers";
+import { cleanSimilarTitles, type SimilarTitlesResult } from "@/lib/similarTitles";
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
@@ -22,6 +26,7 @@ import {
   STARTER_BOARDS,
   boardFromLink,
   boardKey,
+  MAX_TERMS,
   daysAgo,
   listingPostingText,
   splitTerms,
@@ -34,6 +39,8 @@ import {
 
 interface Form {
   titles: string;
+  /** Also search for titles Claude says mean the same thing. */
+  similar: boolean;
   location: string;
   remote: RemotePreference;
   keywords: string;
@@ -48,6 +55,7 @@ interface Form {
 
 const EMPTY_FORM: Form = {
   titles: "",
+  similar: false,
   location: "",
   remote: "include",
   keywords: "",
@@ -107,15 +115,32 @@ export default function JobSearchPage() {
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
+  const { settings, loaded: settingsLoaded } = useSettings();
+  const canAsk = settingsLoaded && !needsModel(settings);
+  const [extraTitles, setExtraTitles] = useState<string[]>([]);
+  const [similarNote, setSimilarNote] = useState("");
 
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
   function run(current: Form = form) {
     setShown(PAGE);
     return request.run(async () => {
+      let titles = splitTerms(current.titles);
+      let extra: string[] = [];
+      setSimilarNote("");
+      if (current.similar && canAsk && titles.length) {
+        try {
+          const answer = await runTask<SimilarTitlesResult>(settings, "similarTitles", { titles });
+          extra = cleanSimilarTitles(answer, titles).slice(0, Math.max(0, MAX_TERMS - titles.length));
+        } catch {
+          setSimilarNote("Couldn't get similar titles from Claude, so this search used your titles and their common spellings.");
+        }
+      }
+      setExtraTitles(extra);
+      titles = [...titles, ...extra];
       const found = await searchJobs({
         criteria: {
-          titles: splitTerms(current.titles),
+          titles,
           location: current.location.trim(),
           remote: current.remote,
           keywords: splitTerms(current.keywords),
@@ -280,13 +305,27 @@ export default function JobSearchPage() {
             onChange={(e) => set({ titles: e.target.value })}
           />
           <span className="flex flex-wrap gap-x-3 text-xs text-muted">
-            <span>Separate titles with commas. A job matches if its title has every word of one of them.</span>
+            <span>Separate titles with commas. A job matches if its title has every word of one of them. Close spellings count too, like Sr for Senior or Developer for Engineer.</span>
             {roleFinderTitles.some((t) => !splitTerms(form.titles).some((f) => f.toLowerCase() === t.toLowerCase())) && (
               <button type="button" className="link" onClick={addRoleFinderTitles}>
                 Add titles from Role finder
               </button>
             )}
           </span>
+          {canAsk ? (
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={form.similar} onChange={(e) => set({ similar: e.target.checked })} />
+              <span>Also try similar titles (Claude suggests them on your key, a small cost per search)</span>
+            </label>
+          ) : (
+            <span className="block text-xs text-muted">
+              Want similar titles tried too? <Link href="/settings" className="link">Add a Claude key</Link> to turn it on.
+            </span>
+          )}
+          {extraTitles.length > 0 && (
+            <span className="block text-xs text-muted">Also searched: {extraTitles.join(", ")}</span>
+          )}
+          {similarNote && <span className="block text-xs text-muted">{similarNote}</span>}
         </label>
 
         <div className="grid gap-4 sm:grid-cols-2">

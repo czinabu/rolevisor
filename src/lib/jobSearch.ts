@@ -344,18 +344,95 @@ export function hasPhrase(text: string, phrase: string): boolean {
 
 const FILLER = new Set(["a", "an", "and", "the", "of", "for", "in", "to", "&", "-", "/"]);
 
+/** Short forms that must end where they end, so "sr" matches "Sr." but not "SRE". */
+const ABBREVIATIONS = new Set(["sr", "jr", "mgr", "swe", "eng", "assoc", "rep", "admin"]);
+
+const titleWords = (title: string) =>
+  title
+    .toLowerCase()
+    .split(/[\s,/()-]+/)
+    .filter((w) => w && !FILLER.has(w));
+
 /**
  * True when the job title has every word of the wanted title, in any order, so "Data Analyst"
  * matches "Analyst, Data Platform" and "Senior Data Analyst". Words can be a prefix, so
  * "engineer" also matches "Engineering".
  */
 export function titleMatches(jobTitle: string, wanted: string): boolean {
-  const words = wanted
-    .toLowerCase()
-    .split(/[\s,/()-]+/)
-    .filter((w) => w && !FILLER.has(w));
+  const words = titleWords(wanted);
   if (!words.length) return false;
-  return words.every((w) => new RegExp(`(^|[^a-z0-9])${escape(w)}`, "i").test(jobTitle));
+  return words.every((w) => new RegExp(`(^|[^a-z0-9])${escape(w)}${ABBREVIATIONS.has(w) ? "($|[^a-z0-9])" : ""}`, "i").test(jobTitle));
+}
+
+/** Words that mean the same in a job title. Each row swaps with any other word in it. */
+const SYNONYMS: string[][] = [
+  ["senior", "sr"],
+  ["junior", "jr"],
+  ["manager", "mgr"],
+  ["associate", "assoc"],
+  ["representative", "rep"],
+  ["administrator", "admin"],
+  ["engineer", "developer", "programmer"],
+  ["engineering", "development"],
+  ["swe", "software engineer", "software developer"],
+  ["frontend", "front-end", "front end"],
+  ["backend", "back-end", "back end"],
+  ["fullstack", "full-stack", "full stack"],
+  ["devops", "site reliability", "platform engineer"],
+  ["nurse", "rn", "registered nurse"],
+  ["customer support", "customer service", "customer success"],
+  ["recruiter", "talent acquisition"],
+  ["salesperson", "sales representative", "account executive"],
+];
+
+const MAX_VARIANTS = 14;
+
+/**
+ * Other ways a job is titled: "Senior Software Engineer" also reads "Sr Software Developer".
+ * The wanted title comes first, then each swap of one phrase for a same-meaning one. Capped so
+ * one title can't blow up into dozens of searches.
+ */
+export function titleVariants(title: string): string[] {
+  const base = title.trim().replace(/\s+/g, " ");
+  const out = [base];
+  const seen = new Set([base.toLowerCase()]);
+  // Two rounds, so "Senior Engineer" can become "Sr Developer" (one swap in each word).
+  for (let round = 0; round < 2; round++) {
+    for (const current of [...out]) {
+      for (const row of SYNONYMS) {
+        for (const from of row) {
+          if (!hasPhrase(current, from)) continue;
+          for (const to of row) {
+            if (to === from) continue;
+            const pattern = new RegExp(`(^|[^a-z0-9])(${escape(from).replace(/\s+/g, "\\s+")})(?![a-z0-9])`, "i");
+            const swapped = current.replace(pattern, (_m, lead: string, word: string) => lead + (/[A-Z]/.test(word[0]) ? to[0].toUpperCase() + to.slice(1) : to));
+            const k = swapped.toLowerCase();
+            if (!seen.has(k) && out.length < MAX_VARIANTS) {
+              seen.add(k);
+              out.push(swapped);
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Every wanted title plus its variants, the wanted ones first and no repeats. */
+export function expandTitles(titles: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const group of [titles.map((t) => [t]), titles.map(titleVariants)].map((g) => g.flat())) {
+    for (const t of group) {
+      const k = t.toLowerCase();
+      if (t && !seen.has(k)) {
+        seen.add(k);
+        out.push(t);
+      }
+    }
+  }
+  return out;
 }
 
 /** The parts of "Chicago, IL" worth looking for in a job's location: "Chicago" and "IL". */
@@ -386,7 +463,7 @@ export function daysAgo(iso: string, now: Date = new Date()): number | null {
 
 /** The job with its matched keywords filled in, or null when it doesn't fit the criteria. */
 export function matchJob(job: JobListing, criteria: SearchCriteria, now: Date = new Date()): JobListing | null {
-  if (criteria.titles.length && !criteria.titles.some((t) => titleMatches(job.title, t))) return null;
+  if (criteria.titles.length && !expandTitles(criteria.titles).some((t) => titleMatches(job.title, t))) return null;
   const head = `${job.title} ${job.company}`;
   if (criteria.exclude.some((x) => hasPhrase(head, x))) return null;
   if (!locationMatches(job, criteria)) return null;

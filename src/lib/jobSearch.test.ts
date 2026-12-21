@@ -4,7 +4,9 @@ import {
   boardFromLink,
   cleanBoards,
   cleanCriteria,
+  expandTitles,
   filterJobs,
+  titleVariants,
   readAshby,
   readGreenhouse,
   readJobicy,
@@ -180,5 +182,28 @@ describe("cleaning input", () => {
         { ats: "ashby", slug: "../etc" },
       ]),
     ).toEqual([{ ats: "lever", slug: "acme", name: "Acme" }]);
+  });
+});
+
+describe("title variants", () => {
+  it("swaps in same-meaning words", () => {
+    const v = titleVariants("Senior Software Engineer");
+    expect(v[0]).toBe("Senior Software Engineer");
+    expect(v).toContain("Sr Software Engineer");
+    expect(v).toContain("Senior Software Developer");
+  });
+  it("keeps short forms from matching longer words", () => {
+    expect(titleMatches("Sr. Data Analyst", "sr data analyst")).toBe(true);
+    expect(titleMatches("SRE Data Analyst", "sr data analyst")).toBe(false);
+  });
+  it("puts wanted titles before variants, without repeats", () => {
+    const all = expandTitles(["Data Engineer", "Nurse"]);
+    expect(all.slice(0, 2)).toEqual(["Data Engineer", "Nurse"]);
+    expect(new Set(all.map((t) => t.toLowerCase())).size).toBe(all.length);
+  });
+  it("finds a Developer job when you search Engineer", () => {
+    const job = { id: "1", title: "Sr Software Developer", company: "Acme", location: "", remote: false, url: "https://x.co", postedAt: "", source: "t", description: "", matchedKeywords: [] };
+    const found = filterJobs([job], { ...EMPTY_CRITERIA, titles: ["Senior Software Engineer"] });
+    expect(found).toHaveLength(1);
   });
 });
