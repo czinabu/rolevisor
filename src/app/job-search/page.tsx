@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { Loading } from "@/components/Loading";
 import { FreeBadge } from "@/components/FreeLabel";
+import { BatchKitsPanel } from "@/components/BatchKitsPanel";
+import { MAX_BATCH } from "@/lib/batchKits";
 import { useRequest } from "@/lib/useRequest";
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
@@ -88,6 +90,8 @@ export default function JobSearchPage() {
   const [boardError, setBoardError] = useState("");
   const [roleFinderTitles, setRoleFinderTitles] = useState<string[]>([]);
   const ran = useRef(false);
+  // Jobs ticked for "Make kits". Kept across searches so picks from several searches add up.
+  const [picked, setPicked] = useState<JobListing[]>([]);
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
 
@@ -177,6 +181,18 @@ export default function JobSearchPage() {
       return;
     }
     router.push("/tailor");
+  }
+
+  const isPicked = (job: JobListing) => picked.some((j) => j.id === job.id);
+
+  function togglePick(job: JobListing) {
+    setPicked((all) =>
+      all.some((j) => j.id === job.id)
+        ? all.filter((j) => j.id !== job.id)
+        : all.length < MAX_BATCH
+        ? [...all, job]
+        : all,
+    );
   }
 
   // Scored here in the browser against the saved resume; the resume is never sent to the server.
@@ -369,6 +385,14 @@ export default function JobSearchPage() {
         </div>
       </form>
 
+      {picked.length > 0 && (
+        <BatchKitsPanel
+          picked={picked}
+          onRemove={(job) => setPicked((all) => all.filter((j) => j.id !== job.id))}
+          onClear={() => setPicked([])}
+        />
+      )}
+
       {busy && <Loading message="Looking up open jobs..." hint="Checking each company's board. This takes a few seconds." />}
 
       {error && (
@@ -470,9 +494,28 @@ export default function JobSearchPage() {
             </label>
           )}
 
+          {result.jobs.length > 0 && (
+            <p className="text-sm text-muted">
+              Tick up to {MAX_BATCH} jobs to make a tailored resume, cover letter, and advice for each in one go.
+            </p>
+          )}
+
           <ul className="space-y-3">
             {visible.slice(0, shown).map(({ job, score, missing }) => (
-              <li key={job.id} className="card space-y-2 p-4">
+              <li key={job.id} className={`card space-y-2 p-4 ${isPicked(job) ? "border-accent" : ""}`}>
+                <label className="flex w-fit items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={isPicked(job)}
+                    disabled={!isPicked(job) && picked.length >= MAX_BATCH}
+                    onChange={() => togglePick(job)}
+                  />
+                  {isPicked(job)
+                    ? "Picked for kits"
+                    : picked.length >= MAX_BATCH
+                    ? `${MAX_BATCH} jobs picked already`
+                    : "Pick for kits"}
+                </label>
                 <div className="space-y-0.5">
                   <h3 className="font-semibold tracking-tight">
                     <a href={job.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
@@ -524,6 +567,17 @@ export default function JobSearchPage() {
               </li>
             ))}
           </ul>
+
+          {picked.length > 0 && (
+            <div className="sticky bottom-3 z-10 flex items-center justify-between gap-3 rounded-lg border border-accent bg-background/95 p-3 text-sm shadow-lg backdrop-blur">
+              <span>
+                {picked.length} of {MAX_BATCH} jobs picked
+              </span>
+              <a href="#batch-kits" className="btn">
+                Make kits
+              </a>
+            </div>
+          )}
 
           {shown < visible.length && (
             <button type="button" className="btn-secondary w-full" onClick={() => setShown(shown + PAGE)}>

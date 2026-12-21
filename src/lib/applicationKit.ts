@@ -68,3 +68,17 @@ export async function makeApplicationKit(
   ]);
   return { result, letter: letterResult, suggestions: suggestionsResult, problems };
 }
+
+/** The few pieces of advice worth doing first, highest priority first. */
+export function topAdvice(s: SuggestionsResult | undefined, count = 3): { title: string; detail: string }[] {
+  if (!s) return [];
+  const rank = (p: string) => (p === "High" ? 0 : p === "Medium" ? 1 : 2);
+  return [
+    ...s.gaps.map((g) => ({ priority: g.priority, title: g.gap, detail: g.howToAddress })),
+    ...s.emphasize.map((e) => ({ priority: e.priority, title: e.point, detail: e.how })),
+    ...s.bullets.map((b) => ({ priority: b.priority, title: `Reword: "${b.original}"`, detail: b.why })),
+  ]
+    .sort((a, b) => rank(a.priority) - rank(b.priority))
+    .slice(0, count)
+    .map(({ title, detail }) => ({ title, detail }));
+}
