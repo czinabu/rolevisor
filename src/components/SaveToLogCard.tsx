@@ -4,18 +4,18 @@ import Link from "next/link";
 import { useState } from "react";
 import {
   FOLLOW_UP_DAYS,
-  addApplication,
   addDays,
-  newApplication,
+  logApplied,
   today,
   updateApplication,
   type Application,
 } from "@/lib/applications";
 import { guessCompany } from "@/lib/companyName";
+import type { JobSource } from "@/lib/jobSource";
 
 type Step =
   | { step: "offer" }
-  | { step: "form"; company: string; role: string; remind: boolean }
+  | { step: "form"; company: string; role: string; link: string; remind: boolean }
   | { step: "saved"; app: Application };
 
 /**
@@ -27,11 +27,14 @@ export function SaveToLogCard({
   coverLetter,
   jobPosting,
   targetRole,
+  source,
 }: {
   resume: string;
   coverLetter: string;
   jobPosting: string;
   targetRole: string;
+  /** Where this job came from (Job search or a read link), to fill in the form. */
+  source?: JobSource | null;
 }) {
   const [state, setState] = useState<Step>({ step: "offer" });
   const [error, setError] = useState("");
@@ -88,15 +91,14 @@ export function SaveToLogCard({
         className="card space-y-3 p-4 text-sm"
         onSubmit={(e) => {
           e.preventDefault();
-          const app = newApplication({
-            company: state.company.trim(),
-            role: state.role.trim(),
-            followUp: state.remind ? addDays(today(), FOLLOW_UP_DAYS) : "",
-            resume,
-            coverLetter,
-            jobPosting,
+          let app: Application | null = null;
+          const ok = write(() => {
+            app = logApplied(
+              { company: state.company.trim(), role: state.role.trim(), link: state.link.trim(), resume, coverLetter, jobPosting },
+              state.remind ? addDays(today(), FOLLOW_UP_DAYS) : "",
+            );
           });
-          if (write(() => addApplication(app))) setState({ step: "saved", app });
+          if (ok && app) setState({ step: "saved", app });
         }}
       >
         <div className="flex flex-wrap gap-3">
@@ -118,6 +120,13 @@ export function SaveToLogCard({
             Save
           </button>
         </div>
+        <input
+          className="field"
+          placeholder="Link to the job posting (optional)"
+          aria-label="Link to the job posting"
+          value={state.link}
+          onChange={(e) => setState({ ...state, link: e.target.value })}
+        />
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -143,7 +152,13 @@ export function SaveToLogCard({
       <button
         className="btn-secondary"
         onClick={() =>
-          setState({ step: "form", company: guessCompany(jobPosting), role: targetRole, remind: true })
+          setState({
+            step: "form",
+            company: source?.company || guessCompany(jobPosting),
+            role: source?.role || targetRole,
+            link: source?.link ?? "",
+            remind: true,
+          })
         }
       >
         Save to log

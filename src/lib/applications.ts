@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 export const APPLICATIONS_KEY = "job-helper:applications";
 
 export const STATUSES = {
+  ready: "Ready to apply",
   applied: "Applied",
   heard_back: "Heard back",
   interview: "Interview",
@@ -20,7 +21,7 @@ export interface Application {
   company: string;
   role: string;
   link: string;
-  /** YYYY-MM-DD */
+  /** YYYY-MM-DD, or empty while the job is still "Ready to apply". */
   dateApplied: string;
   status: ApplicationStatus;
   /** YYYY-MM-DD, or empty */
@@ -57,6 +58,89 @@ export function newApplication(patch: Partial<Application> = {}): Application {
     jobPosting: "",
     ...patch,
   };
+}
+
+/**
+ * A job link reduced to what identifies the posting, so the same job matches whether it came from
+ * Job search, a pasted link, or an import: no scheme, "www.", query, hash, case, or trailing slash.
+ */
+export function linkKey(link: string): string {
+  const raw = link.trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+    return `${url.hostname.replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}`.toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
+const nameKey = (company: string, role: string) =>
+  company.trim() && role.trim() ? `${company.trim().toLowerCase()}|${role.trim().toLowerCase()}` : "";
+
+/** The saved entry for a job: same link, or, when either side has no link, same company and title. */
+export function findLogged(
+  apps: Application[],
+  job: { link: string; company: string; role: string },
+): Application | undefined {
+  const link = linkKey(job.link);
+  if (link) {
+    const byLink = apps.find((a) => linkKey(a.link) === link);
+    if (byLink) return byLink;
+  }
+  const name = nameKey(job.company, job.role);
+  return name ? apps.find((a) => (!link || !a.link.trim()) && nameKey(a.company, a.role) === name) : undefined;
+}
+
+/**
+ * Puts a job with its kit in the log, or refreshes the kit on the entry already there. An entry
+ * still "Ready to apply" gets the new resume and letter; one already sent keeps what was sent.
+ */
+export function upsertJob(apps: Application[], job: Partial<Application> & { company: string; role: string; link: string }): {
+  apps: Application[];
+  app: Application;
+  added: boolean;
+} {
+  const existing = findLogged(apps, job);
+  if (!existing) {
+    const app = newApplication({ status: "ready", dateApplied: "", ...job });
+    return { apps: [app, ...apps], app, added: true };
+  }
+  const app: Application =
+    existing.status === "ready"
+      ? {
+          ...existing,
+          link: existing.link || job.link,
+          resume: job.resume ?? existing.resume,
+          coverLetter: job.coverLetter ?? existing.coverLetter,
+          jobPosting: job.jobPosting || existing.jobPosting,
+        }
+      : { ...existing, link: existing.link || job.link };
+  return { apps: apps.map((a) => (a.id === existing.id ? app : a)), app, added: false };
+}
+
+/** Saves one job to storage with upsertJob. */
+export function saveJob(job: Parameters<typeof upsertJob>[1]) {
+  const result = upsertJob(loadApplications(), job);
+  store(result.apps);
+  return result;
+}
+
+/**
+ * "Save to log" on Tailor: the job is being sent now. An entry made earlier by batch kits is moved
+ * from "Ready to apply" to "Applied" with this resume and letter, rather than added a second time.
+ */
+export function logApplied(job: Parameters<typeof upsertJob>[1], followUp: string, on: string = today()): Application {
+  const { apps, app } = upsertJob(loadApplications(), job);
+  const sent: Application =
+    app.status === "ready" ? { ...app, status: "applied", dateApplied: on, followUp } : app;
+  store(apps.map((a) => (a.id === sent.id ? sent : a)));
+  return sent;
+}
+
+/** "I applied": dates it today and sets the usual follow-up a week out. */
+export function markApplied(app: Application, on: string = today()): Application {
+  return { ...app, status: "applied", dateApplied: on, followUp: app.followUp || addDays(on, FOLLOW_UP_DAYS) };
 }
 
 /** Keeps only well-formed fields, so imported files can't break the page. */
@@ -205,14 +289,24 @@ export function followUpIcs(app: Application, now: Date = new Date()): string {
   ].join("\r\n");
 }
 
-/** The application log, remembered in this browser only. */
+/** The application log, remembered in this browser only, kept current when another page saves to it. */
 export function useApplications() {
   const [apps, setAppsState] = useState<Application[]>([]);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    setAppsState(loadApplications());
+    const read = () => setAppsState(loadApplications());
+    read();
     setLoaded(true);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === APPLICATIONS_KEY) read();
+    };
+    window.addEventListener(APPLICATIONS_EVENT, read);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(APPLICATIONS_EVENT, read);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   const setApps = useCallback((next: Application[]) => {

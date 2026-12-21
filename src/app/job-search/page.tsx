@@ -7,7 +7,9 @@ import { PageHeader } from "@/components/PageHeader";
 import { Loading } from "@/components/Loading";
 import { FreeBadge } from "@/components/FreeLabel";
 import { BatchKitsPanel } from "@/components/BatchKitsPanel";
-import { MAX_BATCH } from "@/lib/batchKits";
+import { MAX_BATCH, companyOf } from "@/lib/batchKits";
+import { rememberJobSource } from "@/lib/jobSource";
+import { STATUSES, findLogged, useApplications, type Application } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
@@ -37,6 +39,8 @@ interface Form {
   exclude: string;
   maxAgeDays: number;
   feeds: FeedId[];
+  /** Leave out jobs already marked applied (or further along) in the application log. */
+  hideApplied: boolean;
   /** Set once the titles have been filled in from Role finder or the target role. */
   seeded: boolean;
 }
@@ -49,6 +53,7 @@ const EMPTY_FORM: Form = {
   exclude: "",
   maxAgeDays: 30,
   feeds: ["remotive", "jobicy"],
+  hideApplied: true,
   seeded: false,
 };
 
@@ -94,6 +99,7 @@ export default function JobSearchPage() {
   const [picked, setPicked] = useState<JobListing[]>([]);
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
+  const [apps] = useApplications();
 
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
@@ -175,7 +181,9 @@ export default function JobSearchPage() {
     // Written straight to storage so the Tailor page finds it as soon as it opens.
     try {
       const inputs = readJson<Record<string, unknown>>("job-helper:inputs") ?? {};
-      localStorage.setItem("job-helper:inputs", JSON.stringify({ ...inputs, jobPosting: listingPostingText(job) }));
+      const jobPosting = listingPostingText(job);
+      localStorage.setItem("job-helper:inputs", JSON.stringify({ ...inputs, jobPosting }));
+      rememberJobSource({ link: job.url, company: companyOf(job), role: job.title, jobPosting });
     } catch {
       request.fail("Couldn't hand the job to the Tailor page. Browser storage may be blocked.");
       return;
@@ -205,7 +213,22 @@ export default function JobSearchPage() {
 
   const failed = result?.sources.filter((s) => !s.ok) ?? [];
   const allFailed = !!result && result.sources.length > 0 && failed.length === result.sources.length;
-  const visible = onlyNew ? rows.filter((r) => newIds.has(r.job.id)) : rows;
+  // Each listing's entry in the application log, if it has one.
+  const logged = useMemo(() => {
+    const map = new Map<string, Application>();
+    if (!result || !apps.length) return map;
+    for (const job of result.jobs) {
+      const app = findLogged(apps, { link: job.url, company: companyOf(job), role: job.title });
+      if (app) map.set(job.id, app);
+    }
+    return map;
+  }, [result, apps]);
+  const applied = (job: JobListing) => {
+    const app = logged.get(job.id);
+    return !!app && app.status !== "ready";
+  };
+  const hiddenApplied = form.hideApplied ? rows.filter((r) => applied(r.job)).length : 0;
+  const visible = rows.filter((r) => (!onlyNew || newIds.has(r.job.id)) && !(form.hideApplied && applied(r.job)));
   const noSources = !boards.length && !form.feeds.length;
 
   return (
@@ -475,6 +498,18 @@ export default function JobSearchPage() {
             </div>
           )}
 
+          {logged.size > 0 && (
+            <label className="flex w-fit items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={form.hideApplied}
+                onChange={(e) => set({ hideApplied: e.target.checked })}
+              />
+              Hide jobs I&apos;ve already applied to
+              {hiddenApplied > 0 && <span className="text-muted">({hiddenApplied} hidden)</span>}
+            </label>
+          )}
+
           {result.jobs.length > 0 && !scored && (
             <p className="rounded-lg border bg-card p-3 text-sm">
               Add your resume on the{" "}
@@ -525,6 +560,15 @@ export default function JobSearchPage() {
                       <span className="ml-2 rounded-full bg-good-soft px-2 py-0.5 align-middle text-xs font-medium text-good">
                         New
                       </span>
+                    )}
+                    {logged.has(job.id) && (
+                      <Link
+                        href="/applications"
+                        className="ml-2 rounded-full border border-line px-2 py-0.5 align-middle text-xs font-medium text-muted hover:text-foreground"
+                        title="Open your application log"
+                      >
+                        In your log: {STATUSES[logged.get(job.id)!.status]}
+                      </Link>
                     )}
                   </h3>
                   <p className="text-sm">

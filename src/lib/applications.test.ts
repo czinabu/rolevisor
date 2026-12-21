@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, ago, followUpIcs, isDue, newApplication, parseImport, toCsv } from "./applications";
+import { addDays, ago, findLogged, followUpIcs, isDue, linkKey, markApplied, newApplication, parseImport, toCsv, upsertJob } from "./applications";
 
 describe("addDays", () => {
   it("adds across month and year ends", () => {
@@ -71,5 +71,55 @@ describe("export and import", () => {
 
   it("keeps the CSV to the summary columns", () => {
     expect(toCsv([saved]).split("\r\n")[0]).toBe("company,role,link,dateApplied,status,followUp,notes");
+  });
+});
+
+describe("linkKey", () => {
+  it("treats the same posting link the same way however it's written", () => {
+    expect(linkKey("https://www.Jobs.Lever.co/acme/123/?utm_source=x#apply")).toBe("jobs.lever.co/acme/123");
+    expect(linkKey("jobs.lever.co/acme/123")).toBe("jobs.lever.co/acme/123");
+    expect(linkKey("")).toBe("");
+  });
+});
+
+describe("findLogged and upsertJob", () => {
+  const job = { company: "Acme", role: "Data Analyst", link: "https://jobs.lever.co/acme/123" };
+
+  it("adds a new job as ready to apply, with no applied date", () => {
+    const { apps, app, added } = upsertJob([], { ...job, resume: "R1", coverLetter: "L1" });
+    expect(added).toBe(true);
+    expect(apps).toHaveLength(1);
+    expect(app.status).toBe("ready");
+    expect(app.dateApplied).toBe("");
+    expect(app.resume).toBe("R1");
+  });
+
+  it("refreshes the kit on a job still ready to apply instead of adding it twice", () => {
+    const first = upsertJob([], { ...job, resume: "R1", coverLetter: "L1" });
+    const again = upsertJob(first.apps, { ...job, link: "jobs.lever.co/acme/123/", resume: "R2", coverLetter: "L2" });
+    expect(again.added).toBe(false);
+    expect(again.apps).toHaveLength(1);
+    expect(again.app.resume).toBe("R2");
+  });
+
+  it("keeps what was sent once the job is applied", () => {
+    const sent = markApplied(upsertJob([], { ...job, resume: "R1" }).app, "2026-12-01");
+    const again = upsertJob([sent], { ...job, resume: "R2" });
+    expect(again.app.resume).toBe("R1");
+    expect(again.app.status).toBe("applied");
+  });
+
+  it("falls back to company and title when a saved entry has no link", () => {
+    const old = newApplication({ company: "acme", role: "data analyst" });
+    expect(findLogged([old], job)?.id).toBe(old.id);
+    const otherLink = newApplication({ ...job, link: "https://jobs.lever.co/acme/999" });
+    expect(findLogged([otherLink], job)).toBeUndefined();
+  });
+});
+
+describe("markApplied", () => {
+  it("dates it and sets a follow-up a week out", () => {
+    const app = markApplied(newApplication({ company: "Acme", status: "ready", dateApplied: "" }), "2026-12-21");
+    expect(app).toMatchObject({ status: "applied", dateApplied: "2026-12-21", followUp: "2026-12-28" });
   });
 });

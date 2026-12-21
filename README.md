@@ -25,8 +25,8 @@ No account and no subscription. You pick where the AI runs:
 | 🔗 | **Job links**: paste a Greenhouse, Lever, Ashby, LinkedIn, or company careers link and Rolevisor reads the posting. Screenshots of postings work too | No |
 | ⚡ | **Get everything**: one click makes the tailored resume, cover letter, and advice, then gives you one zip named after the company | Yes |
 | 🧭 | **Role finder**: suggests roles that fit your background, with search links to the big job boards | Yes |
-| 🔎 | **Job search**: live openings from company job boards (Greenhouse, Lever, Ashby) and the Remotive and Jobicy remote feeds, filtered by your titles, location, keywords, and words to hide. Starts from your Role finder titles, and sends any job to Tailor in one click. You always apply yourself | No |
-| 🗂️ | **Application log**: tracks where you applied, what you sent, and when to follow up, with CSV and JSON export | No |
+| 🔎 | **Job search**: live openings from company job boards (Greenhouse, Lever, Ashby) and the Remotive and Jobicy remote feeds, filtered by your titles, location, keywords, and words to hide. Starts from your Role finder titles, and sends any job to Tailor in one click. Jobs you've already applied to are marked or hidden. You always apply yourself | No |
+| 🗂️ | **Application log**: tracks where you applied, what you sent, and when to follow up, with CSV and JSON export. Kits made on Job search land here as "Ready to apply", so you open the job, apply, and tap "I applied" | No |
 | 🌗 | **Light and dark themes**, and a layout that works on a phone | |
 
 ## Screenshots

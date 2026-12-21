@@ -11,6 +11,7 @@ import {
   download,
   followUpIcs,
   isDue,
+  markApplied,
   newApplication,
   parseImport,
   toCsv,
@@ -29,6 +30,7 @@ export default function ApplicationsPage() {
 
   const shown = apps.filter((a) => filter === "all" || a.status === filter);
   const due = apps.filter((a) => isDue(a));
+  const ready = apps.filter((a) => a.status === "ready");
 
   function save(app: Application) {
     const exists = apps.some((a) => a.id === app.id);
@@ -162,12 +164,44 @@ export default function ApplicationsPage() {
         </section>
       )}
 
+      {ready.length > 0 && (
+        <section className="card space-y-3 p-4 text-sm" aria-labelledby="ready-heading">
+          <h2 id="ready-heading" className="font-medium">
+            Ready to apply ({ready.length})
+          </h2>
+          <p className="text-muted">
+            Your resume and cover letter are saved with each one below. Open the job, apply on the company&apos;s site,
+            then tap &ldquo;I applied&rdquo; and Rolevisor will remind you to follow up in a week.
+          </p>
+          <ul className="space-y-2">
+            {ready.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-2">
+                <span>
+                  <span className="font-medium">{a.role || "Untitled role"}</span>
+                  {a.company && <span className="text-muted"> at {a.company}</span>}
+                </span>
+                <span className="flex flex-wrap gap-2 sm:ml-auto">
+                  {a.link && (
+                    <a className="btn-secondary" href={safeUrl(a.link)} target="_blank" rel="noreferrer">
+                      Open the job
+                    </a>
+                  )}
+                  <button className="btn" onClick={() => save(markApplied(a))}>
+                    I applied
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {editing && <Editor app={editing} onSave={save} onCancel={() => setEditing(null)} />}
 
       {loaded && apps.length === 0 && !editing && (
         <p className="card p-5 text-sm text-muted">
-          Nothing here yet. Add an application, or tailor your resume to a job and choose
-          &ldquo;Save to log&rdquo;.
+          Nothing here yet. Add an application, tailor your resume to a job and choose &ldquo;Save to log&rdquo;, or
+          make kits on Job search and they&apos;ll show up here, ready to apply.
         </p>
       )}
 
@@ -183,7 +217,11 @@ export default function ApplicationsPage() {
                   className="field ml-auto w-auto"
                   aria-label={`Status for ${a.role} at ${a.company}`}
                   value={a.status}
-                  onChange={(e) => save({ ...a, status: e.target.value as ApplicationStatus })}
+                  onChange={(e) => {
+                    const status = e.target.value as ApplicationStatus;
+                    // Leaving "Ready to apply" means it was sent: date it and set the follow-up.
+                    save(a.status === "ready" && status !== "ready" ? { ...markApplied(a), status } : { ...a, status });
+                  }}
                 >
                   {Object.entries(STATUSES).map(([v, l]) => (
                     <option key={v} value={v}>
@@ -193,7 +231,9 @@ export default function ApplicationsPage() {
                 </select>
               </div>
               <p className="mt-1 text-xs text-muted">
-                {a.dateApplied && `Applied ${a.dateApplied} (${ago(a.dateApplied)})`}
+                {a.status === "ready"
+                  ? "Not applied yet"
+                  : a.dateApplied && `Applied ${a.dateApplied} (${ago(a.dateApplied)})`}
                 {a.followUp && (
                   <>
                     <span className={late ? "text-bad" : ""}> · Follow up {a.followUp}</span>{" "}
