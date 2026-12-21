@@ -12,6 +12,7 @@ import { rememberJobSource } from "@/lib/jobSource";
 import { STATUSES, findLogged, useApplications, type Application } from "@/lib/applications";
 import { useRequest } from "@/lib/useRequest";
 import { useStoredState } from "@/lib/useStoredState";
+import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
 import { ROLE_FINDER_TITLES_KEY, searchJobs } from "@/lib/searchJobs";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
@@ -96,7 +97,13 @@ export default function JobSearchPage() {
   const [roleFinderTitles, setRoleFinderTitles] = useState<string[]>([]);
   const ran = useRef(false);
   // Jobs ticked for "Make kits". Kept across searches so picks from several searches add up.
-  const [picked, setPicked] = useState<JobListing[]>([]);
+  // Remembered in this browser so a refresh doesn't lose them.
+  const [pickedStore, setPickedStore] = useStoredState<{ jobs: JobListing[] }>("job-helper:job-picked", { jobs: [] });
+  const picked = pickedStore.jobs;
+  const setPicked = (update: (all: JobListing[]) => JobListing[]) => setPickedStore({ jobs: update(picked) });
+  const [hiddenStore, setHiddenStore] = useStoredState<HiddenJobs>(HIDDEN_JOBS_KEY, EMPTY_HIDDEN);
+  const hiddenIds = hiddenStore.hidden;
+  const hiddenJobs = hiddenList(hiddenStore);
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
@@ -195,6 +202,12 @@ export default function JobSearchPage() {
 
   const isPicked = (job: JobListing) => picked.some((j) => j.id === job.id);
 
+  function notInterested(job: JobListing) {
+    setHiddenStore(hideJob(hiddenStore, job));
+    // A hidden job can't stay picked for kits.
+    setPicked((all) => all.filter((j) => j.id !== job.id));
+  }
+
   function togglePick(job: JobListing) {
     setPicked((all) =>
       all.some((j) => j.id === job.id)
@@ -231,6 +244,8 @@ export default function JobSearchPage() {
   };
   const hiddenApplied = form.hideApplied ? rows.filter((r) => applied(r.job)).length : 0;
   const visible = rows.filter((r) => (!onlyNew || newIds.has(r.job.id)) && !(form.hideApplied && applied(r.job)));
+  const shownRows = visible.filter((r) => !(r.job.id in hiddenIds));
+  const hiddenInResults = visible.length - shownRows.length;
   const noSources = !boards.length && !form.feeds.length;
 
   return (
@@ -414,7 +429,7 @@ export default function JobSearchPage() {
         <BatchKitsPanel
           picked={picked}
           onRemove={(job) => setPicked((all) => all.filter((j) => j.id !== job.id))}
-          onClear={() => setPicked([])}
+          onClear={() => setPicked(() => [])}
         />
       )}
 
@@ -537,8 +552,33 @@ export default function JobSearchPage() {
             </p>
           )}
 
+          {hiddenJobs.length > 0 && (
+            <details className="rounded-lg border bg-card p-3 text-sm">
+              <summary className="cursor-pointer">
+                {hiddenJobs.length} job{hiddenJobs.length === 1 ? "" : "s"} marked not interested
+                {hiddenInResults > 0 && <span className="text-muted"> ({hiddenInResults} hidden from these results)</span>}
+              </summary>
+              <ul className="mt-2 space-y-1.5">
+                {hiddenJobs.map((j) => (
+                  <li key={j.id} className="flex items-center justify-between gap-3">
+                    <span>
+                      {j.title}
+                      {j.company && <span className="text-muted"> · {j.company}</span>}
+                    </span>
+                    <button type="button" className="link shrink-0" onClick={() => setHiddenStore(unhideJob(hiddenStore, j.id))}>
+                      Show again
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" className="link mt-2" onClick={() => setHiddenStore(EMPTY_HIDDEN)}>
+                Show all again
+              </button>
+            </details>
+          )}
+
           <ul className="space-y-3">
-            {visible.slice(0, shown).map(({ job, score, missing }) => (
+            {shownRows.slice(0, shown).map(({ job, score, missing }) => (
               <li key={job.id} className={`card space-y-2 p-4 ${isPicked(job) ? "border-accent" : ""}`}>
                 <label className="flex w-fit items-center gap-2 text-xs">
                   <input
@@ -609,6 +649,9 @@ export default function JobSearchPage() {
                   <button type="button" className="btn-secondary" onClick={() => tailorFor(job)}>
                     Tailor my resume for this
                   </button>
+                  <button type="button" className="btn-secondary" onClick={() => notInterested(job)}>
+                    Not interested
+                  </button>
                 </div>
               </li>
             ))}
@@ -625,9 +668,9 @@ export default function JobSearchPage() {
             </div>
           )}
 
-          {shown < visible.length && (
+          {shown < shownRows.length && (
             <button type="button" className="btn-secondary w-full" onClick={() => setShown(shown + PAGE)}>
-              Show more ({visible.length - shown} left)
+              Show more ({shownRows.length - shown} left)
             </button>
           )}
         </section>
