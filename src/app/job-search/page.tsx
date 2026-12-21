@@ -19,9 +19,6 @@ import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
 import { ROLE_FINDER_TITLES_KEY, checkBoards, searchJobs } from "@/lib/searchJobs";
-import { runTask } from "@/lib/ai";
-import { needsModel } from "@/lib/providers";
-import { useSettings } from "@/lib/useSettings";
 import { candidateBoards, keepChecked, mergeSuggested, type SuggestCompaniesResult } from "@/lib/suggestCompanies";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
 import {
@@ -150,7 +147,6 @@ export default function JobSearchPage() {
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
-  const { settings, loaded: settingsLoaded } = useSettings();
   const canAsk = settingsLoaded && !needsModel(settings);
   const [extraTitles, setExtraTitles] = useState<string[]>([]);
   const [similarNote, setSimilarNote] = useState("");
