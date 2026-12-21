@@ -184,6 +184,8 @@ export default function JobSearchPage() {
       const jobPosting = listingPostingText(job);
       localStorage.setItem("job-helper:inputs", JSON.stringify({ ...inputs, jobPosting }));
       rememberJobSource({ link: job.url, company: companyOf(job), role: job.title, jobPosting });
+      // Tailor starts the run itself when it has a model and a resume.
+      sessionStorage.setItem("job-helper:auto-tailor", "1");
     } catch {
       request.fail("Couldn't hand the job to the Tailor page. Browser storage may be blocked.");
       return;
