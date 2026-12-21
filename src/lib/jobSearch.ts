@@ -4,16 +4,21 @@
 // the readers that turn each source's answer into listings, and the criteria filter. It has no
 // network, so it can be tested on its own.
 //
-// Sources are public APIs only: company job boards on Greenhouse, Lever, and Ashby, plus the
-// keyless job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, RemoteOK, The Muse). No LinkedIn or Indeed scraping.
+// Sources are public APIs only: company job boards on Greenhouse, Lever, Ashby, Workday,
+// SmartRecruiters, Recruitee, and Workable, plus the keyless job feeds (Remotive, Jobicy,
+// Arbeitnow, Himalayas, RemoteOK, The Muse). No LinkedIn or Indeed scraping.
 
 import { decodeEntities, htmlToText } from "./jobLink";
 
-export type Ats = "greenhouse" | "lever" | "ashby";
+export type Ats = "greenhouse" | "lever" | "ashby" | "workday" | "smartrecruiters" | "recruitee" | "workable";
 
 /** A company's job board on an applicant tracking system, like Greenhouse's "stripe". */
 export interface Board {
   ats: Ats;
+  /**
+   * The board's name on its system. Workday boards need three parts, so theirs is
+   * "<tenant>.<data center>/<site>", like "nvidia.wd5/NVIDIAExternalCareerSite".
+   */
   slug: string;
   /** The company's name as people know it. */
   name: string;
@@ -30,7 +35,18 @@ export const FEEDS: Record<FeedId, { label: string; site: string }> = {
   themuse: { label: "The Muse", site: "https://www.themuse.com" },
 };
 
-export const ATS_LABELS: Record<Ats, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby" };
+export const ATS_LABELS: Record<Ats, string> = {
+  greenhouse: "Greenhouse",
+  lever: "Lever",
+  ashby: "Ashby",
+  workday: "Workday",
+  smartrecruiters: "SmartRecruiters",
+  recruitee: "Recruitee",
+  workable: "Workable",
+};
+
+/** Systems whose board names are case-sensitive, so they're kept as written. */
+const KEEPS_CASE: ReadonlySet<Ats> = new Set(["workday", "smartrecruiters"]);
 
 /** One opening, the same shape whichever source it came from. */
 export interface JobListing {
@@ -115,7 +131,7 @@ export const EMPTY_CRITERIA: SearchCriteria = {
 
 /**
  * A starter list of well-known companies whose boards are public. People can remove these and
- * add their own from any Greenhouse, Lever, or Ashby careers link.
+ * add their own by name or from a careers link on any of the systems in ATS_LABELS.
  */
 export const STARTER_BOARDS: Board[] = [
   { ats: "greenhouse", slug: "airbnb", name: "Airbnb" },
@@ -144,9 +160,27 @@ export const STARTER_BOARDS: Board[] = [
 ];
 
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+// Recruitee boards are subdomains, so theirs can't have dots or underscores.
+const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+// "<tenant>.wd<n>/<site>": the tenant and data center become the host, so both are strict.
+const WORKDAY = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(wd\d{1,3})\/([a-z0-9][a-z0-9_-]{0,79})$/i;
 
-export function isValidSlug(slug: string): boolean {
+export function isValidSlug(slug: string, ats?: Ats): boolean {
+  if (ats === "workday") return WORKDAY.test(slug);
+  if (ats === "recruitee") return SUBDOMAIN.test(slug);
   return SLUG.test(slug);
+}
+
+/** The parts of a Workday board's slug, or null when it isn't one. */
+export function workdayParts(slug: string): { tenant: string; dc: string; site: string } | null {
+  const m = slug.match(WORKDAY);
+  return m ? { tenant: m[1].toLowerCase(), dc: m[2].toLowerCase(), site: m[3] } : null;
+}
+
+function makeBoard(ats: Ats, rawSlug: string, name?: string): Board | null {
+  if (!isValidSlug(rawSlug, ats)) return null;
+  const slug = KEEPS_CASE.has(ats) ? rawSlug : rawSlug.toLowerCase();
+  return { ats, slug, name: name || nameFromSlug(ats === "workday" ? slug.split(".")[0] : slug) };
 }
 
 /** "acme-corp" -> "Acme Corp", for boards that don't say the company's name. */
@@ -161,15 +195,16 @@ export function nameFromSlug(slug: string): string {
 /**
  * The board behind a careers link or a bare "greenhouse:acme", or null when it isn't one.
  * Handles boards.greenhouse.io/acme, job-boards.greenhouse.io/acme/jobs/1, jobs.lever.co/acme,
- * and jobs.ashbyhq.com/acme, with or without https:// and a job id.
+ * jobs.ashbyhq.com/acme, acme.wd5.myworkdayjobs.com/en-US/Careers, wd5.myworkdaysite.com/
+ * recruiting/acme/Careers, jobs.smartrecruiters.com/Acme, acme.recruitee.com, and
+ * apply.workable.com/acme, with or without https:// and a job id.
  */
 export function boardFromLink(input: string): Board | null {
   const text = input.trim();
-  const short = text.match(/^(greenhouse|lever|ashby)\s*[:/]\s*([^\s/]+)$/i);
-  if (short) {
-    const slug = short[2];
-    return isValidSlug(slug) ? { ats: short[1].toLowerCase() as Ats, slug: slug.toLowerCase(), name: nameFromSlug(slug) } : null;
-  }
+  const short = text.match(/^(greenhouse|lever|ashby|smartrecruiters|recruitee|workable)\s*:\s*([^\s/]+)$/i);
+  if (short) return makeBoard(short[1].toLowerCase() as Ats, short[2]);
+  const shortWorkday = text.match(/^workday\s*:\s*(\S+)$/i);
+  if (shortWorkday) return makeBoard("workday", shortWorkday[1]);
   let url: URL;
   try {
     url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
@@ -177,7 +212,10 @@ export function boardFromLink(input: string): Board | null {
     return null;
   }
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  const first = url.pathname.split("/").filter(Boolean)[0] ?? "";
+  const parts = url.pathname.split("/").filter(Boolean);
+  const first = parts[0] ?? "";
+  const other = boardFromOtherHost(host, parts);
+  if (other !== undefined) return other;
   let ats: Ats | null = null;
   let slug = first;
   if (/(^|\.)greenhouse\.io$/.test(host)) {
@@ -188,6 +226,35 @@ export function boardFromLink(input: string): Board | null {
   else if (host === "jobs.ashbyhq.com") ats = "ashby";
   if (!ats || !slug || !isValidSlug(slug)) return null;
   return { ats, slug: slug.toLowerCase(), name: nameFromSlug(slug) };
+}
+
+const LOCALE = /^[a-z]{2}(-[a-z]{2,4})?$/i;
+
+/** Workday, SmartRecruiters, Recruitee, and Workable links; undefined when the host is none of them. */
+function boardFromOtherHost(host: string, parts: string[]): Board | null | undefined {
+  // acme.wd5.myworkdayjobs.com/en-US/Careers/job/... or .../wday/cxs/acme/Careers/jobs
+  const wd = host.match(/^([a-z0-9-]+)\.(wd\d{1,3})\.myworkdayjobs\.com$/);
+  if (wd) {
+    const site = parts[0] === "wday" ? parts[3] : LOCALE.test(parts[0] ?? "") ? parts[1] : parts[0];
+    return site ? makeBoard("workday", `${wd[1]}.${wd[2]}/${site}`) : null;
+  }
+  // wd5.myworkdaysite.com/en-US/recruiting/acme/Careers
+  const wdSite = host.match(/^(wd\d{1,3})\.myworkdaysite\.com$/);
+  if (wdSite) {
+    const i = parts.indexOf("recruiting");
+    return i >= 0 && parts[i + 1] && parts[i + 2] ? makeBoard("workday", `${parts[i + 1]}.${wdSite[1]}/${parts[i + 2]}`) : null;
+  }
+  if (host === "jobs.smartrecruiters.com" || host === "careers.smartrecruiters.com") {
+    return parts[0] ? makeBoard("smartrecruiters", parts[0]) : null;
+  }
+  const rec = host.match(/^([a-z0-9-]+)\.recruitee\.com$/);
+  if (rec) return rec[1] === "www" || rec[1] === "api" ? null : makeBoard("recruitee", rec[1]);
+  if (host === "apply.workable.com") {
+    return parts[0] && parts[0] !== "j" && parts[0] !== "api" ? makeBoard("workable", parts[0]) : null;
+  }
+  const wk = host.match(/^([a-z0-9-]+)\.workable\.com$/);
+  if (wk && wk[1] !== "www" && wk[1] !== "apply") return makeBoard("workable", wk[1]);
+  return undefined;
 }
 
 export function boardKey(b: Board): string {
@@ -318,6 +385,152 @@ export function readAshby(data: unknown, board: Board): JobListing[] {
         postedAt: isoDate(j.publishedAt),
         source: "Ashby",
         description: str(j.descriptionPlain) || htmlToText(str(j.descriptionHtml)),
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** "Posted 3 Days Ago", "Posted Yesterday", "Posted 30+ Days Ago": Workday's only date in its list. */
+export function workdayPostedOn(text: string, now: Date = new Date()): string {
+  const t = text.toLowerCase();
+  let days: number | null = null;
+  if (/\btoday\b/.test(t)) days = 0;
+  else if (/\byesterday\b/.test(t)) days = 1;
+  else {
+    const m = t.match(/(\d+)\+?\s*days?\s+ago/);
+    if (m) days = Number(m[1]);
+  }
+  return days === null ? "" : new Date(now.getTime() - days * 86_400_000).toISOString();
+}
+
+/** The Workday host a board's job API and postings live on. */
+export function workdayHost(board: Board): string {
+  const p = workdayParts(board.slug);
+  return p ? `https://${p.tenant}.${p.dc}.myworkdayjobs.com` : "";
+}
+
+/**
+ * POST <host>/wday/cxs/<tenant>/<site>/jobs. The list has no description; workdayDetails fills
+ * it in from each job's own record.
+ */
+export function readWorkday(data: unknown, board: Board, now: Date = new Date()): JobListing[] {
+  const p = workdayParts(board.slug);
+  if (!p) return [];
+  const host = workdayHost(board);
+  return arr((data as Obj)?.jobPostings)
+    .map((j) => {
+      const path = str(j.externalPath);
+      if (!path.startsWith("/")) return null;
+      const req = Array.isArray(j.bulletFields) ? str(j.bulletFields[0]) : "";
+      return listing({
+        id: `workday:${board.slug.toLowerCase()}:${req || path}`,
+        title: str(j.title),
+        company: board.name,
+        location: str(j.locationsText),
+        url: `${host}/${p.site}${path}`,
+        postedAt: workdayPostedOn(str(j.postedOn), now),
+        source: "Workday",
+        description: "",
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** GET <host>/wday/cxs/<tenant>/<site><externalPath>: one Workday job's full record. */
+export function workdayDetails(job: JobListing, data: unknown): JobListing {
+  const info = ((data as Obj)?.jobPostingInfo ?? {}) as Obj;
+  const description = htmlToText(str(info.jobDescription));
+  const remoteType = str(info.remoteType);
+  return {
+    ...job,
+    description: description ? cut(description) : job.description,
+    location: job.location.match(/^\d+ locations?$/i) && str(info.location) ? str(info.location) : job.location,
+    remote: job.remote || /remote/i.test(remoteType),
+    postedAt: isoDate(info.startDate) || job.postedAt,
+  };
+}
+
+/** api.smartrecruiters.com/v1/companies/<id>/postings. The list has no description. */
+export function readSmartRecruiters(data: unknown, board: Board): JobListing[] {
+  return arr((data as Obj)?.content)
+    .map((j) => {
+      const loc = (j.location ?? {}) as Obj;
+      const place = str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country).toUpperCase()].filter(Boolean).join(", ");
+      const remote = loc.remote === true;
+      return listing({
+        id: `smartrecruiters:${board.slug.toLowerCase()}:${str(j.id)}`,
+        title: str(j.name),
+        company: str((j.company as Obj | undefined)?.name) || board.name,
+        location: remote && !REMOTE_WORDS.test(place) ? [place, "Remote"].filter(Boolean).join(" · ") : place,
+        remote,
+        url: `https://jobs.smartrecruiters.com/${encodeURIComponent(board.slug)}/${encodeURIComponent(str(j.id))}`,
+        postedAt: isoDate(j.releasedDate),
+        source: "SmartRecruiters",
+        description: "",
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** api.smartrecruiters.com/v1/companies/<id>/postings/<postingId>: one job's full ad. */
+export function smartRecruitersDetails(job: JobListing, data: unknown): JobListing {
+  const sections = (((data as Obj)?.jobAd as Obj | undefined)?.sections ?? {}) as Obj;
+  const text = ["jobDescription", "qualifications", "additionalInformation", "companyDescription"]
+    .map((k) => {
+      const sec = (sections[k] ?? {}) as Obj;
+      const body = htmlToText(str(sec.text));
+      return body ? `${str(sec.title)}\n${body}`.trim() : "";
+    })
+    .filter(Boolean)
+    .join("\n\n");
+  const url = str((data as Obj)?.postingUrl);
+  return { ...job, description: text ? cut(text) : job.description, url: /^https:\/\//.test(url) ? url : job.url };
+}
+
+/** <slug>.recruitee.com/api/offers/ */
+export function readRecruitee(data: unknown, board: Board): JobListing[] {
+  return arr((data as Obj)?.offers)
+    .filter((j) => !j.status || str(j.status) === "published")
+    .map((j) => {
+      const place = str(j.location) || [str(j.city), str(j.country)].filter(Boolean).join(", ");
+      return listing({
+        id: `recruitee:${board.slug}:${str(j.id) || str(j.slug)}`,
+        title: str(j.title),
+        company: str(j.company_name) || board.name,
+        location: j.remote === true && !REMOTE_WORDS.test(place) ? [place, "Remote"].filter(Boolean).join(" · ") : place,
+        remote: j.remote === true,
+        url: str(j.careers_url) || `https://${board.slug}.recruitee.com/o/${encodeURIComponent(str(j.slug))}`,
+        postedAt: isoDate(str(j.published_at).replace(" UTC", "Z").replace(" ", "T") || j.created_at),
+        source: "Recruitee",
+        description: [htmlToText(str(j.description)), htmlToText(str(j.requirements))].filter(Boolean).join("\n\n"),
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** apply.workable.com/api/v1/widget/accounts/<slug>?details=true */
+export function readWorkable(data: unknown, board: Board): JobListing[] {
+  const company = str((data as Obj)?.name) || board.name;
+  // The public widget lists published jobs only. Its "state" is a job's US state, not a status.
+  return arr((data as Obj)?.jobs)
+    .map((j) => {
+      const locs = arr(j.locations).filter((l) => l.hidden !== true);
+      const places = (locs.length ? locs : [j]).map((l) =>
+        [str(l.city), str(l.region) || str(l.state), str(l.country) || str(l.country_name)].filter(Boolean).join(", "),
+      );
+      const remote = j.telecommuting === true || str(j.workplace_type) === "remote";
+      const place = [...new Set(places.filter(Boolean))].slice(0, 3).join("; ");
+      const shortcode = str(j.shortcode);
+      return listing({
+        id: `workable:${board.slug}:${shortcode || str(j.id)}`,
+        title: str(j.title),
+        company,
+        location: remote && !REMOTE_WORDS.test(place) ? [place, "Remote"].filter(Boolean).join(" · ") : place,
+        remote,
+        url: str(j.url) || str(j.shortlink) || (shortcode ? `https://apply.workable.com/${board.slug}/j/${shortcode}/` : ""),
+        postedAt: isoDate(j.published_on || j.created_at),
+        source: "Workable",
+        description: htmlToText(str(j.full_description) || str(j.description)),
       });
     })
     .filter((j): j is JobListing => j !== null);
@@ -710,9 +923,8 @@ export function cleanBoards(raw: unknown): Board[] {
     .map((b) => {
       const o = (b && typeof b === "object" ? b : {}) as Obj;
       const ats = str(o.ats) as Ats;
-      const slug = str(o.slug).toLowerCase();
-      if (!(ats in ATS_LABELS) || !isValidSlug(slug)) return null;
-      return { ats, slug, name: str(o.name).slice(0, 80) || nameFromSlug(slug) };
+      if (!Object.hasOwn(ATS_LABELS, ats)) return null;
+      return makeBoard(ats, str(o.slug), str(o.name).slice(0, 80));
     })
     .filter((b): b is Board => {
       if (!b || seen.has(boardKey(b))) return false;
@@ -726,4 +938,51 @@ export function cleanBoards(raw: unknown): Board[] {
 export function listingPostingText(job: JobListing): string {
   const head = [job.title, job.company && `Company: ${job.company}`, job.location && `Location: ${job.location}`, `Link: ${job.url}`];
   return `${head.filter(Boolean).join("\n")}\n\n${job.description.replace(/…$/, "")}`.trim();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Finding a company's board from its name
+
+/** Systems a company's board can be found on from its name alone. Workday needs a link. */
+export const NAME_LOOKUP_ATS: Ats[] = ["greenhouse", "lever", "ashby", "smartrecruiters", "recruitee", "workable"];
+
+const NAME_SUFFIX = /\s+(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|group|plc|gmbh|ag|sa|bv|holdings)\.?$/i;
+
+/**
+ * The board names a company most likely uses, best first: "Acme Labs, Inc." gives "acmelabs",
+ * "acme-labs", "AcmeLabs" (SmartRecruiters style), and "acme". At most four.
+ */
+export function slugGuesses(name: string): string[] {
+  const plain = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[,.]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const core = plain.replace(NAME_SUFFIX, "").trim() || plain;
+  const words = core.split(/[^a-z0-9]+/i).filter(Boolean);
+  if (!words.length) return [];
+  const guesses = [
+    words.join("").toLowerCase(),
+    words.join("-").toLowerCase(),
+    words.map((w) => w[0].toUpperCase() + w.slice(1)).join(""),
+    words.length > 1 && words[0].length >= 3 ? words[0].toLowerCase() : "",
+  ];
+  return [...new Set(guesses.filter((g) => g && SLUG.test(g)))].slice(0, 4);
+}
+
+export interface FoundBoard extends Board {
+  /** Open jobs on the board right now. */
+  jobs: number;
+}
+
+/** Puts boards whose real name shares a word with what was typed first, then the busiest. */
+export function rankFoundBoards(typed: string, found: FoundBoard[]): FoundBoard[] {
+  const words = new Set(typed.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 2));
+  const named = (b: FoundBoard) => b.name.toLowerCase().split(/[^a-z0-9]+/).some((w) => words.has(w));
+  const seen = new Set<string>();
+  return [...found]
+    .sort((a, b) => Number(named(b)) - Number(named(a)) || b.jobs - a.jobs)
+    .filter((b) => !seen.has(boardKey(b)) && (seen.add(boardKey(b)), true));
 }

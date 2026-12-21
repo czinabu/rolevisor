@@ -100,12 +100,13 @@ describe("readWebJobs", () => {
 });
 
 describe("splitWebJobs", () => {
-  it("turns Greenhouse, Lever, and Ashby finds into boards named for the company, and keeps the rest", () => {
+  it("turns Greenhouse, Lever, Ashby, and Workday finds into boards named for the company, and keeps the rest", () => {
     const jobs = readWebJobs(
       answer([
         { title: "Data Analyst", company: "Curaleaf", url: RESULTS[0] },
         { title: "Nurse", company: "Medici", url: RESULTS[1] },
         { title: "Nurse", company: "UT Austin", url: RESULTS[2] },
+        { title: "Nurse", company: "Community Care", url: RESULTS[3] },
       ]),
       RESULTS,
     );
@@ -113,8 +114,9 @@ describe("splitWebJobs", () => {
     expect(boards).toEqual([
       { ats: "greenhouse", slug: "curaleaf", name: "Curaleaf" },
       { ats: "lever", slug: "medi.ci", name: "Medici" },
+      { ats: "workday", slug: "utaustin.wd1/UTstaff", name: "UT Austin" },
     ]);
-    expect(others.map((j) => j.source)).toEqual(["Workday"]);
+    expect(others.map((j) => j.source)).toEqual(["iCIMS"]);
   });
 });
 

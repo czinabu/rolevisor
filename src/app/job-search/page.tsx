@@ -18,7 +18,7 @@ import { cleanSimilarTitles, type SimilarTitlesResult } from "@/lib/similarTitle
 import { useStoredState } from "@/lib/useStoredState";
 import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type HiddenJobs } from "@/lib/hiddenJobs";
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
-import { ROLE_FINDER_TITLES_KEY, checkBoards, searchJobs } from "@/lib/searchJobs";
+import { ROLE_FINDER_TITLES_KEY, checkBoards, findCompanyBoards, searchJobs } from "@/lib/searchJobs";
 import { candidateBoards, keepChecked, mergeSuggested, type SuggestCompaniesResult } from "@/lib/suggestCompanies";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
 import { searchWebForJobs } from "@/lib/claude";
@@ -42,6 +42,7 @@ import {
   splitTerms,
   type Board,
   type FeedId,
+  type FoundBoard,
   type JobListing,
   type RemotePreference,
   type SearchResult,
@@ -186,6 +187,8 @@ export default function JobSearchPage() {
   const [shown, setShown] = useState(PAGE);
   const [boardLink, setBoardLink] = useState("");
   const [boardError, setBoardError] = useState("");
+  const [findingBoard, setFindingBoard] = useState(false);
+  const [boardChoices, setBoardChoices] = useState<FoundBoard[]>([]);
   const [roleFinderTitles, setRoleFinderTitles] = useState<string[]>([]);
   const ran = useRef(false);
   // Jobs ticked for "Make kits". Kept across searches so picks from several searches add up.
@@ -380,19 +383,48 @@ export default function JobSearchPage() {
     set({ titles: titles.join(", ") });
   }
 
-  function addBoard() {
-    const board = boardFromLink(boardLink);
-    if (!board) {
-      setBoardError("That isn't a Greenhouse, Lever, or Ashby careers link. Try one like jobs.lever.co/acme.");
-      return;
-    }
+  function addFoundBoard(board: Board) {
+    const { ats, slug, name } = board;
     if (boards.some((b) => boardKey(b) === boardKey(board))) {
-      setBoardError(`${board.name} is already on the list.`);
+      setBoardError(`${name} is already on the list.`);
       return;
     }
-    setSaved({ ...saved, boards: [...boards, board] });
+    setSaved({ ...saved, boards: [...boards, { ats, slug, name }] });
     setBoardLink("");
     setBoardError("");
+    setBoardChoices([]);
+  }
+
+  async function addBoard() {
+    const typed = boardLink.trim();
+    setBoardChoices([]);
+    const board = boardFromLink(typed);
+    if (board) return addFoundBoard(board);
+    // Anything that looks like a link but isn't one of the supported boards.
+    if (/[/:]|\.[a-z]{2,}$/i.test(typed)) {
+      setBoardError(
+        "That link isn't a job board Rolevisor can read. Try the company's name instead, or a link from Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Recruitee, or Workable.",
+      );
+      return;
+    }
+    setFindingBoard(true);
+    setBoardError("");
+    try {
+      const found = await findCompanyBoards(typed);
+      if (!found.length) {
+        setBoardError(
+          `Couldn't find a public job board for "${typed}". If the company uses Workday or another system, paste a link to one of its job postings instead.`,
+        );
+      } else if (found.length === 1) {
+        addFoundBoard(found[0]);
+      } else {
+        setBoardChoices(found);
+      }
+    } catch (e) {
+      setBoardError(e instanceof Error ? e.message : "Couldn't look that company up right now.");
+    } finally {
+      setFindingBoard(false);
+    }
   }
 
   function removeBoard(board: Board) {
@@ -481,7 +513,7 @@ export default function JobSearchPage() {
           Searches live openings at the companies you pick and on remote job feeds, and shows the ones that fit.
         </p>
         <p>
-          Rolevisor reads public job boards (Greenhouse, Lever, and Ashby) and job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse) each time
+          Rolevisor reads public job boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Recruitee, and Workable) and job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, Remote OK, and The Muse) each time
           you open this page. You always apply yourself, on the company&apos;s own site. Only your search terms are sent,
           never your resume.
         </p>
@@ -675,27 +707,48 @@ export default function JobSearchPage() {
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   className="field flex-1"
-                  placeholder="Add a company: paste its careers link, like jobs.lever.co/acme"
+                  placeholder="Add a company: type its name, or paste a link to its jobs"
                   value={boardLink}
                   onChange={(e) => {
                     setBoardLink(e.target.value);
                     setBoardError("");
+                    setBoardChoices([]);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      addBoard();
+                      if (!findingBoard) void addBoard();
                     }
                   }}
                 />
-                <button type="button" className="btn-secondary" disabled={!boardLink.trim()} onClick={addBoard}>
-                  Add
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!boardLink.trim() || findingBoard}
+                  onClick={() => void addBoard()}
+                >
+                  {findingBoard ? "Looking..." : "Add"}
                 </button>
               </div>
               {boardError && <p className="text-xs text-bad">{boardError}</p>}
+              {boardChoices.length > 0 && (
+                <div className="space-y-1 text-xs">
+                  <p>Found more than one job board. Which one is it?</p>
+                  <ul className="flex flex-wrap gap-2">
+                    {boardChoices.map((b) => (
+                      <li key={boardKey(b)}>
+                        <button type="button" className="btn-secondary text-xs" onClick={() => addFoundBoard(b)}>
+                          {b.name} on {ATS_LABELS[b.ats]} ({b.jobs} open job{b.jobs === 1 ? "" : "s"})
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <p className="text-xs text-muted">
-                Works for companies that hire through Greenhouse, Lever, or Ashby (their job links start with
-                boards.greenhouse.io, jobs.lever.co, or jobs.ashbyhq.com).{" "}
+                Type a company&apos;s name to find its job board on Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee,
+                or Workable. For Workday (common at large employers like banks, hospitals, and retailers), paste a link
+                to one of the company&apos;s job postings.{" "}
                 {saved.boards !== null && (
                   <button type="button" className="link" onClick={() => setSaved({ boards: null, autoPicked: true })}>
                     Reset to the starter list
