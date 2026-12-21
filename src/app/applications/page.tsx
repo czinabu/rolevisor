@@ -2,8 +2,13 @@
 
 import { DownloadPanel } from "@/components/DownloadPanel";
 import { FollowUpPanel } from "@/components/FollowUpPanel";
+import { InterviewPrepCard } from "@/components/InterviewPrepCard";
 import { PageHeader } from "@/components/PageHeader";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { loadPrep, type InterviewPrepResult } from "@/lib/interviewPrep";
+import { useSettings } from "@/lib/useSettings";
+import { useStoredState } from "@/lib/useStoredState";
+import type { Background } from "@/lib/tailor";
 import {
   FOLLOW_UP_DAYS,
   STATUSES,
@@ -28,6 +33,14 @@ export default function ApplicationsPage() {
   const [message, setMessage] = useState("");
   const [reminder, setReminder] = useState<Application | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // What Interview prep draws on when a job has no saved resume: the one on the Tailor page.
+  const { settings } = useSettings();
+  const [tailorInputs] = useStoredState<{ resume: string; background: Background }>("job-helper:inputs", {
+    resume: "",
+    background: { targetRole: "", experience: "", skills: "", notes: "", education: [] },
+  });
+  const [preps, setPreps] = useState<Record<string, InterviewPrepResult>>({});
+  useEffect(() => setPreps(loadPrep()), []);
 
   const shown = apps.filter((a) => filter === "all" || a.status === filter);
   const due = apps.filter((a) => isDue(a));
@@ -272,6 +285,18 @@ export default function ApplicationsPage() {
               </p>
               {a.notes && <p className="mt-2 whitespace-pre-wrap">{a.notes}</p>}
               <SavedFiles app={a} />
+              <details className="mt-3 rounded-md border border-line px-3 py-2">
+                <summary className="cursor-pointer font-medium">Interview prep</summary>
+                <div className="mt-2">
+                  <InterviewPrepCard
+                    app={a}
+                    resume={a.resume || tailorInputs.resume}
+                    background={tailorInputs.background}
+                    settings={settings}
+                    initial={preps[a.id]}
+                  />
+                </div>
+              </details>
               <div className="mt-2 flex gap-4 text-xs">
                 <button className="link" onClick={() => setEditing(a)}>
                   Edit

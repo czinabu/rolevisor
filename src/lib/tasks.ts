@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { TaskWeight } from "./providers";
 import { coverLetterTask } from "./coverLetter";
 import { formatTask } from "./formatReview";
+import { interviewPrepTask } from "./interviewPrep";
 import { recommendTask } from "./recommend";
 import { suggestionsTask } from "./suggestions";
 import { tailorTask } from "./tailor";
@@ -38,6 +39,7 @@ export const TASKS: Record<string, Task<any, any>> = {
   recommend: recommendTask,
   coverLetter: coverLetterTask,
   suggestions: suggestionsTask,
+  interviewPrep: interviewPrepTask,
 };
 
 export type TaskName = keyof typeof TASKS;
