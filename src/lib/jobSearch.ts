@@ -5,7 +5,7 @@
 // network, so it can be tested on its own.
 //
 // Sources are public APIs only: company job boards on Greenhouse, Lever, and Ashby, plus the
-// keyless remote-job feeds from Remotive and Jobicy. No LinkedIn or Indeed scraping.
+// keyless job feeds (Remotive, Jobicy, Arbeitnow, Himalayas, RemoteOK, The Muse). No LinkedIn or Indeed scraping.
 
 import { decodeEntities, htmlToText } from "./jobLink";
 
@@ -19,11 +19,15 @@ export interface Board {
   name: string;
 }
 
-export type FeedId = "remotive" | "jobicy";
+export type FeedId = "remotive" | "jobicy" | "arbeitnow" | "himalayas" | "remoteok" | "themuse";
 
 export const FEEDS: Record<FeedId, { label: string; site: string }> = {
   remotive: { label: "Remotive", site: "https://remotive.com" },
   jobicy: { label: "Jobicy", site: "https://jobicy.com" },
+  arbeitnow: { label: "Arbeitnow", site: "https://www.arbeitnow.com" },
+  himalayas: { label: "Himalayas", site: "https://himalayas.app" },
+  remoteok: { label: "Remote OK", site: "https://remoteok.com" },
+  themuse: { label: "The Muse", site: "https://www.themuse.com" },
 };
 
 export const ATS_LABELS: Record<Ats, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby" };
@@ -312,6 +316,88 @@ export function readJobicy(data: unknown): JobListing[] {
         description: htmlToText(str(j.jobDescription) || str(j.jobExcerpt)),
       }),
     )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** arbeitnow.com/api/job-board-api. Mostly Europe; each job says whether it is remote. */
+export function readArbeitnow(data: unknown): JobListing[] {
+  return arr((data as Obj)?.data)
+    .map((j) =>
+      listing({
+        id: `arbeitnow:${str(j.slug) || str(j.url)}`,
+        title: str(j.title),
+        company: str(j.company_name),
+        location: [j.remote === true ? "Remote" : "", str(j.location)].filter(Boolean).join(" · "),
+        remote: j.remote === true,
+        url: str(j.url),
+        postedAt: isoDate(typeof j.created_at === "number" ? j.created_at * 1000 : j.created_at),
+        source: "Arbeitnow",
+        description: htmlToText(str(j.description)),
+      }),
+    )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** himalayas.app/jobs/api/search?q=... Every job there is remote. Apply links must stay as given. */
+export function readHimalayas(data: unknown): JobListing[] {
+  return arr((data as Obj)?.jobs)
+    .map((j) => {
+      const limits = (Array.isArray(j.locationRestrictions) ? j.locationRestrictions : []).map(str).filter(Boolean);
+      const where = limits.length ? limits.join(", ") : "Anywhere";
+      const pub = j.pubDate;
+      return listing({
+        id: `himalayas:${str(j.guid) || str(j.applicationLink)}`,
+        title: str(j.title),
+        company: str(j.companyName),
+        location: `Remote · ${where}`,
+        remote: true,
+        url: str(j.applicationLink) || str(j.guid),
+        postedAt: isoDate(typeof pub === "number" && pub < 1e11 ? pub * 1000 : pub),
+        source: "Himalayas",
+        description: htmlToText(str(j.description)) || str(j.excerpt),
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** remoteok.com/api. The first item in the list is a legal notice, not a job. Every job is remote. */
+export function readRemoteOk(data: unknown): JobListing[] {
+  if (!Array.isArray(data)) return [];
+  return (data as Obj[])
+    .filter((j) => j && typeof j === "object" && (j.position || j.title))
+    .map((j) =>
+      listing({
+        id: `remoteok:${str(j.id)}`,
+        title: str(j.position) || str(j.title),
+        company: str(j.company),
+        location: ["Remote", str(j.location)].filter(Boolean).join(" · "),
+        remote: true,
+        url: str(j.url) || str(j.apply_url),
+        postedAt: isoDate(j.date),
+        source: "Remote OK",
+        description: htmlToText(str(j.description)),
+      }),
+    )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** themuse.com/api/public/jobs?page=... Mostly US, mixed remote and on-site, and several offices per job. */
+export function readTheMuse(data: unknown): JobListing[] {
+  return arr((data as Obj)?.results)
+    .map((j) => {
+      const places = arr(j.locations).map((l) => str((l as Obj)?.name)).filter(Boolean);
+      const refs = (j.refs ?? {}) as Obj;
+      return listing({
+        id: `themuse:${str(j.id)}`,
+        title: str(j.name),
+        company: str(((j.company ?? {}) as Obj).name),
+        location: places.join("; "),
+        url: str(refs.landing_page),
+        postedAt: isoDate(j.publication_date),
+        source: "The Muse",
+        description: htmlToText(str(j.contents)),
+      });
+    })
     .filter((j): j is JobListing => j !== null);
 }
 
