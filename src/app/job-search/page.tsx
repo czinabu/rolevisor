@@ -21,6 +21,7 @@ import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/se
 import { ROLE_FINDER_TITLES_KEY, checkBoards, findCompanyBoards, searchJobs } from "@/lib/searchJobs";
 import { candidateBoards, keepChecked, mergeSuggested, type SuggestCompaniesResult } from "@/lib/suggestCompanies";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
+import { EMPTY_FORM, JOB_BOARDS_KEY, JOB_SEARCH_KEY, type JobSearchForm } from "@/lib/jobSearchForm";
 import { searchWebForJobs } from "@/lib/claude";
 import { readJobLink } from "@/lib/readJobLink";
 import { friendlyMessage } from "@/lib/errors";
@@ -48,26 +49,7 @@ import {
   type SearchResult,
 } from "@/lib/jobSearch";
 
-interface Form {
-  titles: string;
-  /** Also search for titles Claude says mean the same thing. */
-  similar: boolean;
-  location: string;
-  remote: RemotePreference;
-  keywords: string;
-  exclude: string;
-  maxAgeDays: number;
-  /** Minimum yearly pay in US dollars; 0 means no minimum. */
-  minSalary: number;
-  requireSalary: boolean;
-  feeds: FeedId[];
-  /** Leave out jobs already marked applied (or further along) in the application log. */
-  hideApplied: boolean;
-  /** Set once the titles have been filled in from Role finder or the target role. */
-  seeded: boolean;
-  /** Also search the whole web with Claude. Costs the person a few cents, so it's off until they pick it. */
-  webSearch?: boolean;
-}
+type Form = JobSearchForm;
 
 /** What the last web search added, so the person can judge whether it was worth paying for. */
 interface WebOutcome {
@@ -81,20 +63,6 @@ interface WebOutcome {
   error?: string;
 }
 
-const EMPTY_FORM: Form = {
-  titles: "",
-  similar: false,
-  location: "",
-  remote: "include",
-  keywords: "",
-  exclude: "",
-  maxAgeDays: 30,
-  minSalary: 0,
-  requireSalary: false,
-  feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
-  hideApplied: true,
-  seeded: false,
-};
 
 const PAGE = 25;
 
@@ -169,8 +137,8 @@ function feedSite(source: string): string | undefined {
 
 export default function JobSearchPage() {
   const router = useRouter();
-  const [form, setForm, formLoaded] = useStoredState<Form>("job-helper:job-search", EMPTY_FORM);
-  const [saved, setSaved, boardsLoaded] = useStoredState<SavedBoards>("job-helper:job-boards", { boards: null });
+  const [form, setForm, formLoaded] = useStoredState<Form>(JOB_SEARCH_KEY, EMPTY_FORM);
+  const [saved, setSaved, boardsLoaded] = useStoredState<SavedBoards>(JOB_BOARDS_KEY, { boards: null });
   const { settings, loaded: settingsLoaded } = useSettings();
   const noModel = settingsLoaded && needsModel(settings);
   const [picking, setPicking] = useState(false);
@@ -191,6 +159,8 @@ export default function JobSearchPage() {
   const [boardChoices, setBoardChoices] = useState<FoundBoard[]>([]);
   const [roleFinderTitles, setRoleFinderTitles] = useState<string[]>([]);
   const ran = useRef(false);
+  // Today's "See new jobs" link opens this page with ?new=1 to show only the new ones.
+  const wantNew = useRef(false);
   // Jobs ticked for "Make kits". Kept across searches so picks from several searches add up.
   // Remembered in this browser so a refresh doesn't lose them.
   const [pickedStore, setPickedStore] = useStoredState<{ jobs: JobListing[] }>("job-helper:job-picked", { jobs: [] });
@@ -296,6 +266,8 @@ export default function JobSearchPage() {
         setNewIds(update.newIds);
         setIsFirst(update.first);
         if (update.newIds.size === 0) setOnlyNew(false);
+        else if (wantNew.current) setOnlyNew(true);
+        wantNew.current = false;
       }
       return found;
     });
@@ -355,6 +327,7 @@ export default function JobSearchPage() {
   useEffect(() => {
     if (!formLoaded || !boardsLoaded || !seenLoaded || !settingsLoaded || ran.current) return;
     ran.current = true;
+    wantNew.current = new URLSearchParams(window.location.search).get("new") === "1";
     const fromRoleFinder = readJson<{ titles?: string[] }>(ROLE_FINDER_TITLES_KEY)?.titles ?? [];
     setRoleFinderTitles(fromRoleFinder);
     const savedResume = readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "";
@@ -544,6 +517,9 @@ export default function JobSearchPage() {
                 Add titles from Role finder
               </button>
             )}
+            <Link href="/role-finder" className="link">
+              Not sure what to search for? Get title ideas from your resume
+            </Link>
           </span>
           {canAsk ? (
             <label className="flex items-center gap-2 text-xs">

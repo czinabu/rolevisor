@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Job search",
+  title: "Find jobs",
   alternates: { canonical: "/job-search" },
 };
 

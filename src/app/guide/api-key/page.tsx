@@ -113,7 +113,7 @@ export default function ApiKeyGuide() {
           <p>
             Open{" "}
             <Link href="/settings" className="link">
-              Model settings
+              Settings
             </Link>
             , choose Claude, paste the key, and click{" "}
             <strong className="text-foreground">Test connection</strong>. Then head to{" "}
@@ -176,7 +176,7 @@ export default function ApiKeyGuide() {
         </div>
         <p className="text-xs text-muted">
           These are estimates. Longer resumes and postings cost a bit more. Your Anthropic
-          console shows the real charges. You can switch models in Model settings: Opus writes
+          console shows the real charges. You can switch models in Settings: Opus writes
           the most polished resumes, and Budget mode runs everything on the cheapest model.
         </p>
       </section>

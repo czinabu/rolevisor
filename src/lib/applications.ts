@@ -197,6 +197,12 @@ export function updateApplication(app: Application) {
   store(apps.some((a) => a.id === app.id) ? apps.map((a) => (a.id === app.id ? app : a)) : [app, ...apps]);
 }
 
+/** Only http(s) links are clickable, so an imported file can't plant a javascript: link. */
+export function safeUrl(link: string) {
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(link) ? link : `https://${link}`;
+  return /^https?:\/\//i.test(withScheme) ? withScheme : "#";
+}
+
 /** YYYY-MM-DD plus a number of days. Empty in, empty out. */
 export function addDays(date: string, days: number): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "";

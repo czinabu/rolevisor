@@ -236,7 +236,7 @@ export default function TailorPage() {
               <Link href="/settings" className="link">
                 add a Claude API key
               </Link>{" "}
-              or connect LM Studio or Ollama in Model settings.
+              or connect LM Studio or Ollama in Settings.
             </p>
             <Link href="/example" className="btn-secondary">
               See full results for a sample resume

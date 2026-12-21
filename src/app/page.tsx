@@ -209,7 +209,7 @@ const STEPS = [
   <>
     Add it in{" "}
     <Link href="/settings" className="link">
-      Model settings
+      Settings
     </Link>{" "}
     and click Test connection.
   </>,
@@ -222,9 +222,16 @@ const STEPS = [
   </>,
 ];
 
+/**
+ * Sends people who have used Rolevisor before (a saved resume, search, or application) straight to
+ * Today, before the page paints. "About Rolevisor" in the footer links to /?intro to see this page.
+ */
+const RETURNING_SCRIPT = `try{if(!/[?&]intro\\b/.test(location.search)){var g=function(k){try{return JSON.parse(localStorage.getItem(k)||"null")}catch(e){return null}};var i=g("job-helper:inputs"),s=g("job-helper:job-search"),a=g("job-helper:applications");if((i&&i.resume&&String(i.resume).trim())||(s&&s.titles&&String(s.titles).trim())||(Array.isArray(a)&&a.length))location.replace("/today")}}catch(e){}`;
+
 export default function Landing() {
   return (
     <div className="space-y-24">
+      <script dangerouslySetInnerHTML={{ __html: RETURNING_SCRIPT }} />
       <section className="space-y-10 pt-4 sm:pt-8">
         <div className="space-y-6">
           <h1 className="font-display text-[2.75rem] leading-[1.05] font-medium tracking-tight text-balance sm:text-6xl">

@@ -24,6 +24,7 @@ import {
   useApplications,
   type Application,
   type ApplicationStatus,
+  safeUrl,
 } from "@/lib/applications";
 
 export default function ApplicationsPage() {
@@ -66,7 +67,7 @@ export default function ApplicationsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Application log">
+      <PageHeader title="Applications">
         <p>
           Keep track of where you applied and what you heard back. This list is saved only in this
           browser, so download a backup now and then.
@@ -224,7 +225,7 @@ export default function ApplicationsPage() {
       {loaded && apps.length === 0 && !editing && (
         <p className="card p-5 text-sm text-muted">
           Nothing here yet. Add an application, tailor your resume to a job and choose &ldquo;Save to log&rdquo;, or
-          make kits on Job search and they&apos;ll show up here, ready to apply.
+          make kits on Find jobs and they&apos;ll show up here, ready to apply.
         </p>
       )}
 
@@ -317,12 +318,6 @@ export default function ApplicationsPage() {
       </ul>
     </div>
   );
-}
-
-/** Only http(s) links are clickable, so an imported file can't plant a javascript: link. */
-function safeUrl(link: string) {
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(link) ? link : `https://${link}`;
-  return /^https?:\/\//i.test(withScheme) ? withScheme : "#";
 }
 
 /** The resume, cover letter and posting saved with an application, to read or download again. */
