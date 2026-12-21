@@ -4,16 +4,15 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { FollowUpPanel } from "@/components/FollowUpPanel";
+import { READY_STEPS, ReadyToApplyList } from "@/components/ReadyToApplyList";
 import {
   FOLLOW_UP_DAYS,
   addDays,
   ago,
   findLogged,
   isDue,
-  markApplied,
   safeUrl,
   today,
-  updateApplication,
   useApplications,
   type Application,
 } from "@/lib/applications";
@@ -147,6 +146,7 @@ export default function TodayPage() {
 
   const due = useMemo(() => apps.filter((a) => isDue(a)), [apps]);
   const readyToApply = useMemo(() => apps.filter((a) => a.status === "ready"), [apps]);
+  const interviews = useMemo(() => apps.filter((a) => a.status === "interview"), [apps]);
 
   function save(app: Application) {
     setApps(apps.map((a) => (a.id === app.id ? app : a)));
@@ -160,7 +160,7 @@ export default function TodayPage() {
   const setupLeft = setup.filter((s) => !s.done);
   const jobsDone = matches.state === "done" ? matches : null;
   const nothingToDo =
-    loaded && !due.length && !readyToApply.length && (matches.state === "idle" || (jobsDone && jobsDone.newCount === 0));
+    loaded && !due.length && !readyToApply.length && !interviews.length && (matches.state === "idle" || (jobsDone && jobsDone.newCount === 0));
 
   return (
     <div className="space-y-6">
@@ -244,35 +244,23 @@ export default function TodayPage() {
 
       {readyToApply.length > 0 && (
         <Section id="ready-heading" title={`Ready to apply (${readyToApply.length})`}>
-          <p className="text-muted">
-            Your tailored resume and cover letter are saved in{" "}
-            <Link href="/applications" className="link">
-              Applications
-            </Link>
-            . Open the job, apply on the company&apos;s site, then tap &ldquo;I applied&rdquo;.
-          </p>
+          <p className="text-muted">{READY_STEPS}</p>
+          <ReadyToApplyList apps={readyToApply} onApplied={setReminder} />
+        </Section>
+      )}
+
+      {interviews.length > 0 && (
+        <Section id="interviews-heading" title={`Interviews (${interviews.length})`}>
+          <p className="text-muted">Practice the likely questions with answers drawn from your resume.</p>
           <ul className="space-y-3">
-            {readyToApply.map((a) => (
+            {interviews.map((a) => (
               <Row
                 key={a.id}
+                inline
                 actions={
-                  <>
-                    {a.link && (
-                      <a className="btn-secondary" href={safeUrl(a.link)} target="_blank" rel="noreferrer">
-                        Open the job
-                      </a>
-                    )}
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        const sent = markApplied(a);
-                        updateApplication(sent);
-                        setReminder(sent);
-                      }}
-                    >
-                      I applied
-                    </button>
-                  </>
+                  <Link href={`/applications#prep-${a.id}`} className="btn">
+                    Prepare
+                  </Link>
                 }
               >
                 {what(a)}

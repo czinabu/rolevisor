@@ -6,6 +6,7 @@ import {
   FOLLOW_UP_DAYS,
   addDays,
   logApplied,
+  saveJob,
   today,
   updateApplication,
   type Application,
@@ -15,11 +16,12 @@ import type { JobSource } from "@/lib/jobSource";
 
 type Step =
   | { step: "offer" }
-  | { step: "form"; company: string; role: string; link: string; remind: boolean }
+  | { step: "form"; company: string; role: string; link: string; remind: boolean; later: boolean }
   | { step: "saved"; app: Application };
 
 /**
- * "Applying for this job?" Saves the job to the application log with the tailored resume, the
+ * The step after tailoring: log the job as applied (with a follow-up a week out), or put it on the
+ * Ready to apply list for later. Saves the job to the application log with the tailored resume, the
  * cover letter and the posting, and a follow-up reminder a week out.
  */
 export function SaveToLogCard({
@@ -58,12 +60,23 @@ export function SaveToLogCard({
     return (
       <div className="card space-y-2 p-4 text-sm">
         <p>
-          Saved to your{" "}
-          <Link href="/applications" className="link">
-            application log
-          </Link>
-          {app.followUp && <>. We&apos;ll remind you to follow up on {app.followUp}</>}.
+          {app.status === "ready" ? (
+            <>Saved to your Ready to apply list, with this resume{coverLetter.trim() ? " and cover letter" : ""}.</>
+          ) : (
+            <>
+              Logged as applied
+              {app.followUp ? <>. Rolevisor will remind you to follow up on {app.followUp}</> : ""}.
+            </>
+          )}
         </p>
+        <div className="flex flex-wrap gap-2">
+          <Link href={app.status === "ready" ? "/applications#ready" : `/applications#app-${app.id}`} className="btn">
+            {app.status === "ready" ? "Go to Ready to apply" : "See it in Applications"}
+          </Link>
+          <Link href="/job-search" className="btn-secondary">
+            Find more jobs
+          </Link>
+        </div>
         {stale && (
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-muted">
@@ -93,10 +106,8 @@ export function SaveToLogCard({
           e.preventDefault();
           let app: Application | null = null;
           const ok = write(() => {
-            app = logApplied(
-              { company: state.company.trim(), role: state.role.trim(), link: state.link.trim(), resume, coverLetter, jobPosting },
-              state.remind ? addDays(today(), FOLLOW_UP_DAYS) : "",
-            );
+            const job = { company: state.company.trim(), role: state.role.trim(), link: state.link.trim(), resume, coverLetter, jobPosting };
+            app = state.later ? saveJob(job).app : logApplied(job, state.remind ? addDays(today(), FOLLOW_UP_DAYS) : "");
           });
           if (ok && app) setState({ step: "saved", app });
         }}
@@ -117,7 +128,7 @@ export function SaveToLogCard({
             onChange={(e) => setState({ ...state, role: e.target.value })}
           />
           <button className="btn" disabled={!state.company.trim() && !state.role.trim()}>
-            Save
+            {state.later ? "Save for later" : "Log it"}
           </button>
         </div>
         <input
@@ -127,14 +138,16 @@ export function SaveToLogCard({
           value={state.link}
           onChange={(e) => setState({ ...state, link: e.target.value })}
         />
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={state.remind}
-            onChange={(e) => setState({ ...state, remind: e.target.checked })}
-          />
-          Remind me to follow up in a week if I haven&apos;t heard back
-        </label>
+        {!state.later && (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={state.remind}
+              onChange={(e) => setState({ ...state, remind: e.target.checked })}
+            />
+            Remind me to follow up in a week if I haven&apos;t heard back
+          </label>
+        )}
         <p className="text-xs text-muted">
           {what.length
             ? `Saves the ${what.join(" and ")} you see here and the job posting, so you can download them again later.`
@@ -148,23 +161,31 @@ export function SaveToLogCard({
 
   return (
     <div className="card flex flex-wrap items-center gap-3 p-4 text-sm">
-      <span>Applying for this job?</span>
-      <button
-        className="btn-secondary"
-        onClick={() =>
-          setState({
-            step: "form",
-            company: source?.company || guessCompany(jobPosting),
-            role: source?.role || targetRole,
-            link: source?.link ?? "",
-            remind: true,
-          })
-        }
-      >
-        Save to log
-      </button>
-      <span className="text-xs text-muted">
-        Keeps this resume{coverLetter.trim() ? " and cover letter" : ""} with the job and reminds you to follow up.
+      <span className="font-medium">Next:</span>
+      {[
+        { later: false, label: "I'm applying now" },
+        { later: true, label: "Save to apply later" },
+      ].map(({ later, label }) => (
+        <button
+          key={label}
+          className={later ? "btn-secondary" : "btn"}
+          onClick={() =>
+            setState({
+              step: "form",
+              company: source?.company || guessCompany(jobPosting),
+              role: source?.role || targetRole,
+              link: source?.link ?? "",
+              remind: true,
+              later,
+            })
+          }
+        >
+          {label}
+        </button>
+      ))}
+      <span className="w-full text-xs text-muted">
+        Either way, this resume{coverLetter.trim() ? " and cover letter stay" : " stays"} with the job in Applications.
+        &ldquo;Later&rdquo; puts it on your Ready to apply list.
       </span>
     </div>
   );
