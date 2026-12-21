@@ -80,11 +80,13 @@ function Empty({ children }: { children: React.ReactNode }) {
   );
 }
 
+const AUTO_RUN_KEY = "job-helper:auto-tailor";
+
 export default function TailorPage() {
   const { settings, loaded } = useSettings();
   // Wait for the saved settings before deciding, so a saved key doesn't flash the no-key view.
   const noModel = loaded && needsModel(settings);
-  const [inputs, setInputs] = useStoredState<Inputs>(
+  const [inputs, setInputs, inputsLoaded] = useStoredState<Inputs>(
     "job-helper:inputs",
     EMPTY,
   );
@@ -159,6 +161,22 @@ export default function TailorPage() {
     });
     if (done) showResults("tailor");
   }
+
+  // "Tailor my resume for this" on Job search asks for an immediate run. Only with a model and a
+  // resume does it start; otherwise the page opens as usual with the posting filled in.
+  useEffect(() => {
+    if (!loaded || !inputsLoaded) return;
+    let wanted = false;
+    try {
+      wanted = sessionStorage.getItem(AUTO_RUN_KEY) !== null;
+      if (wanted) sessionStorage.removeItem(AUTO_RUN_KEY);
+    } catch {
+      return;
+    }
+    if (wanted && !noModel && inputs.resume.trim() && inputs.jobPosting.trim()) void tailor();
+    // Runs once when everything has loaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, inputsLoaded]);
 
   const hasEducation = schools.some((s) =>
     Object.values(s).some((v) => String(v).trim()),
