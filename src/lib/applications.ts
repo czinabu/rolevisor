@@ -1,5 +1,6 @@
 "use client";
 
+import { followUpDetails } from "./followUp";
 import { useCallback, useEffect, useState } from "react";
 
 export const APPLICATIONS_KEY = "job-helper:applications";
@@ -261,13 +262,7 @@ export function followUpIcs(app: Application, now: Date = new Date()): string {
   const next = addDays(app.followUp, 1).replace(/-/g, "");
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
   const what = [app.role, app.company].filter(Boolean).join(" at ");
-  const details = [
-    app.dateApplied && `Applied ${app.dateApplied}.`,
-    "A short, polite note asking about the timeline is enough.",
-    app.link,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const details = followUpDetails(app);
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
