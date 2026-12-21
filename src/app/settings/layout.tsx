@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Model settings",
+  title: "Settings",
   alternates: { canonical: "/settings" },
 };
 

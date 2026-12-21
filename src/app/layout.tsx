@@ -65,6 +65,9 @@ export default function RootLayout({
           <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-6 text-sm text-muted sm:flex-row sm:items-center sm:justify-between">
             <ThemeToggle />
             <div className="flex flex-wrap gap-x-4 gap-y-1">
+              <Link href="/?intro" className="hover:text-foreground">
+                About Rolevisor
+              </Link>
               <Link href="/privacy" className="hover:text-foreground">
                 Privacy
               </Link>

@@ -16,6 +16,7 @@ import { EMPTY_HIDDEN, HIDDEN_JOBS_KEY, hiddenList, hideJob, unhideJob, type Hid
 import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/seenJobs";
 import { ROLE_FINDER_TITLES_KEY, searchJobs } from "@/lib/searchJobs";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
+import { EMPTY_FORM, JOB_BOARDS_KEY, JOB_SEARCH_KEY, searchRequestFor, type JobSearchForm } from "@/lib/jobSearchForm";
 import {
   ATS_LABELS,
   FEEDS,
@@ -32,31 +33,7 @@ import {
   type SearchResult,
 } from "@/lib/jobSearch";
 
-interface Form {
-  titles: string;
-  location: string;
-  remote: RemotePreference;
-  keywords: string;
-  exclude: string;
-  maxAgeDays: number;
-  feeds: FeedId[];
-  /** Leave out jobs already marked applied (or further along) in the application log. */
-  hideApplied: boolean;
-  /** Set once the titles have been filled in from Role finder or the target role. */
-  seeded: boolean;
-}
-
-const EMPTY_FORM: Form = {
-  titles: "",
-  location: "",
-  remote: "include",
-  keywords: "",
-  exclude: "",
-  maxAgeDays: 30,
-  feeds: ["remotive", "jobicy"],
-  hideApplied: true,
-  seeded: false,
-};
+type Form = JobSearchForm;
 
 const PAGE = 25;
 
@@ -80,8 +57,8 @@ function posted(iso: string): string {
 
 export default function JobSearchPage() {
   const router = useRouter();
-  const [form, setForm, formLoaded] = useStoredState<Form>("job-helper:job-search", EMPTY_FORM);
-  const [saved, setSaved, boardsLoaded] = useStoredState<{ boards: Board[] | null }>("job-helper:job-boards", { boards: null });
+  const [form, setForm, formLoaded] = useStoredState<Form>(JOB_SEARCH_KEY, EMPTY_FORM);
+  const [saved, setSaved, boardsLoaded] = useStoredState<{ boards: Board[] | null }>(JOB_BOARDS_KEY, { boards: null });
   const boards = saved.boards ?? STARTER_BOARDS;
   const [seenJobs, setSeenJobs, seenLoaded] = useStoredState<SeenJobs>(SEEN_JOBS_KEY, EMPTY_SEEN);
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
@@ -96,6 +73,8 @@ export default function JobSearchPage() {
   const [boardError, setBoardError] = useState("");
   const [roleFinderTitles, setRoleFinderTitles] = useState<string[]>([]);
   const ran = useRef(false);
+  // Today's "See new jobs" link opens this page with ?new=1 to show only the new ones.
+  const wantNew = useRef(false);
   // Jobs ticked for "Make kits". Kept across searches so picks from several searches add up.
   // Remembered in this browser so a refresh doesn't lose them.
   const [pickedStore, setPickedStore] = useStoredState<{ jobs: JobListing[] }>("job-helper:job-picked", { jobs: [] });
@@ -113,18 +92,7 @@ export default function JobSearchPage() {
   function run(current: Form = form) {
     setShown(PAGE);
     return request.run(async () => {
-      const found = await searchJobs({
-        criteria: {
-          titles: splitTerms(current.titles),
-          location: current.location.trim(),
-          remote: current.remote,
-          keywords: splitTerms(current.keywords),
-          exclude: splitTerms(current.exclude),
-          maxAgeDays: current.maxAgeDays,
-        },
-        boards,
-        feeds: current.feeds,
-      });
+      const found = await searchJobs(searchRequestFor(current, boards));
       // Only a search that reached at least one source counts as a visit.
       if (found.sources.some((s) => s.ok)) {
         const update = recordSearch(seenRef.current, found.jobs.map((j) => j.id));
@@ -133,6 +101,8 @@ export default function JobSearchPage() {
         setNewIds(update.newIds);
         setIsFirst(update.first);
         if (update.newIds.size === 0) setOnlyNew(false);
+        else if (wantNew.current) setOnlyNew(true);
+        wantNew.current = false;
       }
       return found;
     });
@@ -142,6 +112,7 @@ export default function JobSearchPage() {
   useEffect(() => {
     if (!formLoaded || !boardsLoaded || !seenLoaded || ran.current) return;
     ran.current = true;
+    wantNew.current = new URLSearchParams(window.location.search).get("new") === "1";
     const fromRoleFinder = readJson<{ titles?: string[] }>(ROLE_FINDER_TITLES_KEY)?.titles ?? [];
     setRoleFinderTitles(fromRoleFinder);
     setResume(readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "");
@@ -286,6 +257,9 @@ export default function JobSearchPage() {
                 Add titles from Role finder
               </button>
             )}
+            <Link href="/role-finder" className="link">
+              Not sure what to search for? Get title ideas from your resume
+            </Link>
           </span>
         </label>
 

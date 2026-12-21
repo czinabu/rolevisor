@@ -65,9 +65,12 @@ export default function RoleFinderPage() {
   return (
     <div className="space-y-8">
       <div className="space-y-4">
+        <Link href="/job-search" className="link text-sm">
+          &larr; Back to Find jobs
+        </Link>
         <PageHeader title="Find roles that fit you">
           <p className="font-medium text-foreground">
-            Suggests roles that fit your background. For live openings, use <Link href="/job-search" className="link">Job search</Link>.
+            Suggests roles that fit your background. Add the ones you like to <Link href="/job-search" className="link">Find jobs</Link> to see live openings.
           </p>
           <p>
           Rolevisor reads your resume and the &ldquo;About you&rdquo; details from the{" "}
