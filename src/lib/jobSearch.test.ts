@@ -4,12 +4,21 @@ import {
   boardFromLink,
   cleanBoards,
   cleanCriteria,
+  dedupeKey,
+  expandTitles,
   filterJobs,
+  isUndated,
+  parseSalary,
+  readArbeitnow,
+  titleVariants,
   readAshby,
   readGreenhouse,
+  readHimalayas,
   readJobicy,
   readLever,
+  readRemoteOk,
   readRemotive,
+  readTheMuse,
   splitTerms,
   titleMatches,
   type JobListing,
@@ -101,11 +110,25 @@ describe("readers", () => {
     expect(j).toMatchObject({ id: "jobicy:4", title: "Analyst & Writer", remote: true });
   });
 
+  it("reads Arbeitnow, Himalayas, Remote OK and The Muse", () => {
+    const [a] = readArbeitnow({ data: [{ slug: "s", title: "Nurse", company_name: "Klinik", location: "Berlin", remote: false, url: "https://www.arbeitnow.com/jobs/s", created_at: 1764590000, description: "<p>Hi</p>" }] });
+    expect(a).toMatchObject({ id: "arbeitnow:s", remote: false, location: "Berlin", description: "Hi" });
+    expect(a.postedAt).toMatch(/^2025-12-01/);
+    const [h] = readHimalayas({ jobs: [{ guid: "g", title: "Dev", companyName: "Co", applicationLink: "https://himalayas.app/x", locationRestrictions: ["Canada"], pubDate: 1764590000 }] });
+    expect(h).toMatchObject({ id: "himalayas:g", remote: true, location: "Remote · Canada" });
+    const ok = readRemoteOk([{ legal: "terms" }, { id: "1", position: "Dev", company: "Co", url: "https://remoteok.com/x", date: "2026-11-30T00:00:00Z" }]);
+    expect(ok).toHaveLength(1);
+    expect(ok[0]).toMatchObject({ id: "remoteok:1", remote: true, source: "Remote OK" });
+    const [m] = readTheMuse({ results: [{ id: 3, name: "Teacher", company: { name: "School" }, locations: [{ name: "Austin, TX" }], refs: { landing_page: "https://www.themuse.com/jobs/x" }, publication_date: "2026-11-30T00:00:00Z", contents: "<p>Teach</p>" }] });
+    expect(m).toMatchObject({ id: "themuse:3", company: "School", location: "Austin, TX", remote: false });
+  });
+
   it("returns nothing for answers that aren't job lists", () => {
     const b = { ats: "greenhouse" as const, slug: "a", name: "A" };
     expect(readGreenhouse(null, b)).toEqual([]);
     expect(readLever({ error: "x" }, b)).toEqual([]);
     expect(readRemotive("oops")).toEqual([]);
+    expect([readArbeitnow(1), readHimalayas(null), readRemoteOk({}), readTheMuse("x")]).toEqual([[], [], [], []]);
   });
 });
 
@@ -180,5 +203,61 @@ describe("cleaning input", () => {
         { ats: "ashby", slug: "../etc" },
       ]),
     ).toEqual([{ ats: "lever", slug: "acme", name: "Acme" }]);
+  });
+  it("reads stated pay ranges as dollars a year", () => {
+    expect(parseSalary("Pay: $120,000 - $150,000 USD")).toEqual({ min: 120000, max: 150000 });
+    expect(parseSalary("$95k to $120k")).toEqual({ min: 95000, max: 120000 });
+    expect(parseSalary("$45 - $60 per hour")).toEqual({ min: 93600, max: 124800 });
+    expect(parseSalary("We raised $50 - $100 million")).toBeNull();
+    expect(parseSalary("No pay listed")).toBeNull();
+  });
+
+  it("filters by minimum pay and can require pay", () => {
+    const jobs = [
+      job({ id: "hi", salaryMin: 120000, salaryMax: 150000 }),
+      job({ id: "lo", company: "B", salaryMin: 50000, salaryMax: 70000 }),
+      job({ id: "none", company: "C" }),
+    ];
+    const ids = (c: Partial<SearchCriteria>) => filterJobs(jobs, criteria(c), NOW).map((j) => j.id).sort();
+    expect(ids({ minSalary: 100000 })).toEqual(["hi", "none"]);
+    expect(ids({ minSalary: 100000, requireSalary: true })).toEqual(["hi"]);
+    expect(ids({})).toEqual(["hi", "lo", "none"]);
+  });
+
+  it("flags undated jobs and ranks them after dated ones", () => {
+    const jobs = [job({ id: "u", postedAt: "", company: "U" }), job({ id: "d", postedAt: "2026-11-01T00:00:00Z", company: "D" })];
+    expect(isUndated(jobs[0])).toBe(true);
+    expect(filterJobs(jobs, criteria({}), NOW).map((j) => j.id)).toEqual(["d", "u"]);
+  });
+
+  it("catches the same job worded differently", () => {
+    const a = job({ title: "Sr. Data Analyst (Remote)", company: "Acme, Inc." });
+    const b = job({ title: "Senior Data Analyst", company: "ACME" });
+    expect(dedupeKey(a)).toBe(dedupeKey(b));
+    expect(dedupeKey(a)).not.toBe(dedupeKey(job({ title: "Junior Data Analyst", company: "Acme" })));
+    expect(filterJobs([a, b], criteria({ titles: ["data analyst"] }), NOW)).toHaveLength(1);
+  });
+});
+
+describe("title variants", () => {
+  it("swaps in same-meaning words", () => {
+    const v = titleVariants("Senior Software Engineer");
+    expect(v[0]).toBe("Senior Software Engineer");
+    expect(v).toContain("Sr Software Engineer");
+    expect(v).toContain("Senior Software Developer");
+  });
+  it("keeps short forms from matching longer words", () => {
+    expect(titleMatches("Sr. Data Analyst", "sr data analyst")).toBe(true);
+    expect(titleMatches("SRE Data Analyst", "sr data analyst")).toBe(false);
+  });
+  it("puts wanted titles before variants, without repeats", () => {
+    const all = expandTitles(["Data Engineer", "Nurse"]);
+    expect(all.slice(0, 2)).toEqual(["Data Engineer", "Nurse"]);
+    expect(new Set(all.map((t) => t.toLowerCase())).size).toBe(all.length);
+  });
+  it("finds a Developer job when you search Engineer", () => {
+    const job = { id: "1", title: "Sr Software Developer", company: "Acme", location: "", remote: false, url: "https://x.co", postedAt: "", source: "t", description: "", matchedKeywords: [] };
+    const found = filterJobs([job], { ...EMPTY_CRITERIA, titles: ["Senior Software Engineer"] });
+    expect(found).toHaveLength(1);
   });
 });

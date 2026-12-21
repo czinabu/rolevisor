@@ -5,8 +5,8 @@
 // network, so it can be tested on its own.
 //
 // Sources are public APIs only: company job boards on Greenhouse, Lever, Ashby, Workday,
-// SmartRecruiters, Recruitee, and Workable, plus the keyless remote-job feeds from Remotive and
-// Jobicy. No LinkedIn or Indeed scraping.
+// SmartRecruiters, Recruitee, and Workable, plus the keyless job feeds (Remotive, Jobicy,
+// Arbeitnow, Himalayas, RemoteOK, The Muse). No LinkedIn or Indeed scraping.
 
 import { decodeEntities, htmlToText } from "./jobLink";
 
@@ -24,11 +24,15 @@ export interface Board {
   name: string;
 }
 
-export type FeedId = "remotive" | "jobicy";
+export type FeedId = "remotive" | "jobicy" | "arbeitnow" | "himalayas" | "remoteok" | "themuse";
 
 export const FEEDS: Record<FeedId, { label: string; site: string }> = {
   remotive: { label: "Remotive", site: "https://remotive.com" },
   jobicy: { label: "Jobicy", site: "https://jobicy.com" },
+  arbeitnow: { label: "Arbeitnow", site: "https://www.arbeitnow.com" },
+  himalayas: { label: "Himalayas", site: "https://himalayas.app" },
+  remoteok: { label: "Remote OK", site: "https://remoteok.com" },
+  themuse: { label: "The Muse", site: "https://www.themuse.com" },
 };
 
 export const ATS_LABELS: Record<Ats, string> = {
@@ -62,6 +66,9 @@ export interface JobListing {
   description: string;
   /** Which of the person's keywords the posting mentions. */
   matchedKeywords: string[];
+  /** Pay range in US dollars a year, when the posting states one. Absent when it doesn't. */
+  salaryMin?: number;
+  salaryMax?: number;
 }
 
 export type RemotePreference = "include" | "only" | "exclude";
@@ -78,6 +85,10 @@ export interface SearchCriteria {
   exclude: string[];
   /** Hides jobs posted longer ago than this. 0 means no limit. */
   maxAgeDays: number;
+  /** Hides jobs whose stated pay tops out below this (US dollars a year). 0 means no minimum. */
+  minSalary: number;
+  /** With a minimum set, also hides jobs that state no pay. Off by default since most don't. */
+  requireSalary: boolean;
 }
 
 export interface SearchRequest {
@@ -114,6 +125,8 @@ export const EMPTY_CRITERIA: SearchCriteria = {
   keywords: [],
   exclude: [],
   maxAgeDays: 30,
+  minSalary: 0,
+  requireSalary: false,
 };
 
 /**
@@ -267,10 +280,43 @@ function cut(text: string): string {
   return text.length > DESCRIPTION_CHARS ? `${text.slice(0, DESCRIPTION_CHARS).trimEnd()}…` : text;
 }
 
-function listing(partial: Omit<JobListing, "matchedKeywords" | "remote" | "description"> & { description: string; remote?: boolean }): JobListing | null {
+const HOURS_PER_YEAR = 2080;
+
+/**
+ * A stated US-dollar pay range in the text, as dollars a year: "$120,000 - $150,000", "$95k to
+ * $120k", or "$45 - $60 per hour". Other currencies and single figures are ignored, since a lone
+ * dollar amount is as likely a bonus or budget as the pay.
+ */
+export function parseSalary(text: string): { min: number; max: number } | null {
+  const re =
+    /\$\s?(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*(?:-|–|—|to)\s*\$?\s?(\d[\d,]*(?:\.\d+)?)\s*(k)?(\s*(?:\/|per|an|a)\s*(?:hr|hour|yr|year|annum))?(?!\s*(?:m\b|mm\b|million|billion|bn?\b))/gi;
+  for (const m of text.matchAll(re)) {
+    let lo = parseFloat(m[1].replace(/,/g, ""));
+    let hi = parseFloat(m[3].replace(/,/g, ""));
+    if (m[2] || m[4]) {
+      lo *= 1000;
+      hi *= 1000;
+    }
+    if (hi < lo) continue;
+    if (/h/i.test(m[5] ?? "") || (hi < 500 && !m[2] && !m[4])) {
+      lo *= HOURS_PER_YEAR;
+      hi *= HOURS_PER_YEAR;
+    }
+    // Below $20k or above $1.5M a year is more likely a price or a headcount than pay.
+    if (lo >= 20_000 && hi <= 1_500_000) return { min: Math.round(lo), max: Math.round(hi) };
+  }
+  return null;
+}
+
+function listing(
+  partial: Omit<JobListing, "matchedKeywords" | "remote" | "description"> & { description: string; remote?: boolean; salaryText?: string },
+): JobListing | null {
   if (!partial.title || !partial.url || !/^https?:\/\//i.test(partial.url)) return null;
+  const { salaryText, ...rest } = partial;
+  const pay = parseSalary(`${salaryText ?? ""}\n${partial.description}`);
   return {
-    ...partial,
+    ...rest,
+    ...(pay ? { salaryMin: pay.min, salaryMax: pay.max } : {}),
     title: decodeEntities(partial.title),
     company: decodeEntities(partial.company),
     remote: partial.remote || REMOTE_WORDS.test(partial.location),
@@ -504,6 +550,7 @@ export function readRemotive(data: unknown): JobListing[] {
         postedAt: isoDate(j.publication_date),
         source: "Remotive",
         description: htmlToText(str(j.description)),
+        salaryText: str(j.salary),
       }),
     )
     .filter((j): j is JobListing => j !== null);
@@ -523,8 +570,94 @@ export function readJobicy(data: unknown): JobListing[] {
         postedAt: isoDate(j.pubDate),
         source: "Jobicy",
         description: htmlToText(str(j.jobDescription) || str(j.jobExcerpt)),
+        salaryText:
+          str(j.salaryCurrency).toUpperCase() === "USD" && Number(j.salaryMin) > 0 && Number(j.salaryMax) > 0
+            ? `$${Number(j.salaryMin)} - $${Number(j.salaryMax)}${/hour/i.test(str(j.salaryPeriod)) ? " per hour" : ""}`
+            : "",
       }),
     )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** arbeitnow.com/api/job-board-api. Mostly Europe; each job says whether it is remote. */
+export function readArbeitnow(data: unknown): JobListing[] {
+  return arr((data as Obj)?.data)
+    .map((j) =>
+      listing({
+        id: `arbeitnow:${str(j.slug) || str(j.url)}`,
+        title: str(j.title),
+        company: str(j.company_name),
+        location: [j.remote === true ? "Remote" : "", str(j.location)].filter(Boolean).join(" · "),
+        remote: j.remote === true,
+        url: str(j.url),
+        postedAt: isoDate(typeof j.created_at === "number" ? j.created_at * 1000 : j.created_at),
+        source: "Arbeitnow",
+        description: htmlToText(str(j.description)),
+      }),
+    )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** himalayas.app/jobs/api/search?q=... Every job there is remote. Apply links must stay as given. */
+export function readHimalayas(data: unknown): JobListing[] {
+  return arr((data as Obj)?.jobs)
+    .map((j) => {
+      const limits = (Array.isArray(j.locationRestrictions) ? j.locationRestrictions : []).map(str).filter(Boolean);
+      const where = limits.length ? limits.join(", ") : "Anywhere";
+      const pub = j.pubDate;
+      return listing({
+        id: `himalayas:${str(j.guid) || str(j.applicationLink)}`,
+        title: str(j.title),
+        company: str(j.companyName),
+        location: `Remote · ${where}`,
+        remote: true,
+        url: str(j.applicationLink) || str(j.guid),
+        postedAt: isoDate(typeof pub === "number" && pub < 1e11 ? pub * 1000 : pub),
+        source: "Himalayas",
+        description: htmlToText(str(j.description)) || str(j.excerpt),
+      });
+    })
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** remoteok.com/api. The first item in the list is a legal notice, not a job. Every job is remote. */
+export function readRemoteOk(data: unknown): JobListing[] {
+  if (!Array.isArray(data)) return [];
+  return (data as Obj[])
+    .filter((j) => j && typeof j === "object" && (j.position || j.title))
+    .map((j) =>
+      listing({
+        id: `remoteok:${str(j.id)}`,
+        title: str(j.position) || str(j.title),
+        company: str(j.company),
+        location: ["Remote", str(j.location)].filter(Boolean).join(" · "),
+        remote: true,
+        url: str(j.url) || str(j.apply_url),
+        postedAt: isoDate(j.date),
+        source: "Remote OK",
+        description: htmlToText(str(j.description)),
+      }),
+    )
+    .filter((j): j is JobListing => j !== null);
+}
+
+/** themuse.com/api/public/jobs?page=... Mostly US, mixed remote and on-site, and several offices per job. */
+export function readTheMuse(data: unknown): JobListing[] {
+  return arr((data as Obj)?.results)
+    .map((j) => {
+      const places = arr(j.locations).map((l) => str((l as Obj)?.name)).filter(Boolean);
+      const refs = (j.refs ?? {}) as Obj;
+      return listing({
+        id: `themuse:${str(j.id)}`,
+        title: str(j.name),
+        company: str(((j.company ?? {}) as Obj).name),
+        location: places.join("; "),
+        url: str(refs.landing_page),
+        postedAt: isoDate(j.publication_date),
+        source: "The Muse",
+        description: htmlToText(str(j.contents)),
+      });
+    })
     .filter((j): j is JobListing => j !== null);
 }
 
@@ -557,18 +690,95 @@ export function hasPhrase(text: string, phrase: string): boolean {
 
 const FILLER = new Set(["a", "an", "and", "the", "of", "for", "in", "to", "&", "-", "/"]);
 
+/** Short forms that must end where they end, so "sr" matches "Sr." but not "SRE". */
+const ABBREVIATIONS = new Set(["sr", "jr", "mgr", "swe", "eng", "assoc", "rep", "admin"]);
+
+const titleWords = (title: string) =>
+  title
+    .toLowerCase()
+    .split(/[\s,/()-]+/)
+    .filter((w) => w && !FILLER.has(w));
+
 /**
  * True when the job title has every word of the wanted title, in any order, so "Data Analyst"
  * matches "Analyst, Data Platform" and "Senior Data Analyst". Words can be a prefix, so
  * "engineer" also matches "Engineering".
  */
 export function titleMatches(jobTitle: string, wanted: string): boolean {
-  const words = wanted
-    .toLowerCase()
-    .split(/[\s,/()-]+/)
-    .filter((w) => w && !FILLER.has(w));
+  const words = titleWords(wanted);
   if (!words.length) return false;
-  return words.every((w) => new RegExp(`(^|[^a-z0-9])${escape(w)}`, "i").test(jobTitle));
+  return words.every((w) => new RegExp(`(^|[^a-z0-9])${escape(w)}${ABBREVIATIONS.has(w) ? "($|[^a-z0-9])" : ""}`, "i").test(jobTitle));
+}
+
+/** Words that mean the same in a job title. Each row swaps with any other word in it. */
+const SYNONYMS: string[][] = [
+  ["senior", "sr"],
+  ["junior", "jr"],
+  ["manager", "mgr"],
+  ["associate", "assoc"],
+  ["representative", "rep"],
+  ["administrator", "admin"],
+  ["engineer", "developer", "programmer"],
+  ["engineering", "development"],
+  ["swe", "software engineer", "software developer"],
+  ["frontend", "front-end", "front end"],
+  ["backend", "back-end", "back end"],
+  ["fullstack", "full-stack", "full stack"],
+  ["devops", "site reliability", "platform engineer"],
+  ["nurse", "rn", "registered nurse"],
+  ["customer support", "customer service", "customer success"],
+  ["recruiter", "talent acquisition"],
+  ["salesperson", "sales representative", "account executive"],
+];
+
+const MAX_VARIANTS = 14;
+
+/**
+ * Other ways a job is titled: "Senior Software Engineer" also reads "Sr Software Developer".
+ * The wanted title comes first, then each swap of one phrase for a same-meaning one. Capped so
+ * one title can't blow up into dozens of searches.
+ */
+export function titleVariants(title: string): string[] {
+  const base = title.trim().replace(/\s+/g, " ");
+  const out = [base];
+  const seen = new Set([base.toLowerCase()]);
+  // Two rounds, so "Senior Engineer" can become "Sr Developer" (one swap in each word).
+  for (let round = 0; round < 2; round++) {
+    for (const current of [...out]) {
+      for (const row of SYNONYMS) {
+        for (const from of row) {
+          if (!hasPhrase(current, from)) continue;
+          for (const to of row) {
+            if (to === from) continue;
+            const pattern = new RegExp(`(^|[^a-z0-9])(${escape(from).replace(/\s+/g, "\\s+")})(?![a-z0-9])`, "i");
+            const swapped = current.replace(pattern, (_m, lead: string, word: string) => lead + (/[A-Z]/.test(word[0]) ? to[0].toUpperCase() + to.slice(1) : to));
+            const k = swapped.toLowerCase();
+            if (!seen.has(k) && out.length < MAX_VARIANTS) {
+              seen.add(k);
+              out.push(swapped);
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Every wanted title plus its variants, the wanted ones first and no repeats. */
+export function expandTitles(titles: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const group of [titles.map((t) => [t]), titles.map(titleVariants)].map((g) => g.flat())) {
+    for (const t of group) {
+      const k = t.toLowerCase();
+      if (t && !seen.has(k)) {
+        seen.add(k);
+        out.push(t);
+      }
+    }
+  }
+  return out;
 }
 
 /** The parts of "Chicago, IL" worth looking for in a job's location: "Chicago" and "IL". */
@@ -591,6 +801,11 @@ export function locationMatches(job: JobListing, criteria: SearchCriteria): bool
   return here || job.remote;
 }
 
+/** True when the posting gives no usable date, so there's no telling how old it is. */
+export function isUndated(job: JobListing): boolean {
+  return daysAgo(job.postedAt) === null;
+}
+
 export function daysAgo(iso: string, now: Date = new Date()): number | null {
   if (!iso) return null;
   const t = new Date(iso).getTime();
@@ -599,13 +814,20 @@ export function daysAgo(iso: string, now: Date = new Date()): number | null {
 
 /** The job with its matched keywords filled in, or null when it doesn't fit the criteria. */
 export function matchJob(job: JobListing, criteria: SearchCriteria, now: Date = new Date()): JobListing | null {
-  if (criteria.titles.length && !criteria.titles.some((t) => titleMatches(job.title, t))) return null;
+  if (criteria.titles.length && !expandTitles(criteria.titles).some((t) => titleMatches(job.title, t))) return null;
   const head = `${job.title} ${job.company}`;
   if (criteria.exclude.some((x) => hasPhrase(head, x))) return null;
   if (!locationMatches(job, criteria)) return null;
   if (criteria.maxAgeDays > 0) {
     const age = daysAgo(job.postedAt, now);
+    // Undated jobs stay in (hiding them would lose real openings) but are flagged and ranked
+    // below dated ones, rather than being passed off as fresh.
     if (age !== null && age > criteria.maxAgeDays) return null;
+  }
+  if (criteria.minSalary > 0) {
+    if (job.salaryMax === undefined) {
+      if (criteria.requireSalary) return null;
+    } else if (job.salaryMax < criteria.minSalary) return null;
   }
   const body = `${job.title}\n${job.description}`;
   const matchedKeywords = criteria.keywords.filter((k) => hasPhrase(body, k));
@@ -620,15 +842,56 @@ export function matchJob(job: JobListing, criteria: SearchCriteria, now: Date = 
 export function filterJobs(jobs: JobListing[], criteria: SearchCriteria, now: Date = new Date()): JobListing[] {
   const matched = jobs.map((j) => matchJob(j, criteria, now)).filter((j): j is JobListing => j !== null);
   matched.sort(
-    (a, b) => b.matchedKeywords.length - a.matchedKeywords.length || (b.postedAt || "").localeCompare(a.postedAt || ""),
+    (a, b) =>
+      b.matchedKeywords.length - a.matchedKeywords.length ||
+      Number(isUndated(a)) - Number(isUndated(b)) ||
+      (b.postedAt || "").localeCompare(a.postedAt || ""),
   );
   const seen = new Set<string>();
   return matched.filter((j) => {
-    const key = `${j.title.toLowerCase().replace(/\W+/g, " ").trim()}|${j.company.toLowerCase().replace(/\W+/g, "")}`;
+    const key = dedupeKey(j);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+}
+
+const TITLE_WORDS: Record<string, string> = {
+  sr: "senior",
+  jr: "junior",
+  mgr: "manager",
+  eng: "engineer",
+  engr: "engineer",
+  dev: "developer",
+  assoc: "associate",
+  asst: "assistant",
+  admin: "administrator",
+  coord: "coordinator",
+  rep: "representative",
+  vp: "vice president",
+  swe: "software engineer",
+};
+const COMPANY_SUFFIX = /\b(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|gmbh|plc)\b/g;
+
+/**
+ * What makes two postings "the same job": the title with abbreviations spelled out ("Sr." and
+ * "Senior"), punctuation, filler words, and any "(Remote)" note dropped and the words put in
+ * order, plus the company without "Inc." or "LLC". So "Sr. Data Analyst (Remote)" at "Acme, Inc."
+ * matches "Senior Data Analyst" at "Acme".
+ */
+export function dedupeKey(job: JobListing): string {
+  const title = job.title
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter((w) => w && !FILLER.has(w))
+    .flatMap((w) => (TITLE_WORDS[w] ?? w).split(" "))
+    .sort()
+    .join(" ");
+  const company = job.company.toLowerCase().replace(COMPANY_SUFFIX, " ").replace(/[^a-z0-9]+/g, "");
+  return `${title}|${company}`;
 }
 
 /** Keeps only well-formed criteria, so a bad request or old saved value can't break a search. */
@@ -641,6 +904,7 @@ export function cleanCriteria(raw: unknown): SearchCriteria {
       .slice(0, MAX_TERMS);
   const remote = str(r.remote);
   const age = Number(r.maxAgeDays);
+  const pay = Number(r.minSalary);
   return {
     titles: terms(r.titles),
     location: str(r.location).slice(0, 100),
@@ -648,6 +912,8 @@ export function cleanCriteria(raw: unknown): SearchCriteria {
     keywords: terms(r.keywords),
     exclude: terms(r.exclude),
     maxAgeDays: Number.isFinite(age) && age >= 0 ? Math.min(Math.round(age), 365) : 30,
+    minSalary: Number.isFinite(pay) && pay > 0 ? Math.min(Math.round(pay), 1_000_000) : 0,
+    requireSalary: r.requireSalary === true,
   };
 }
 
@@ -680,7 +946,7 @@ export function listingPostingText(job: JobListing): string {
 /** Systems a company's board can be found on from its name alone. Workday needs a link. */
 export const NAME_LOOKUP_ATS: Ats[] = ["greenhouse", "lever", "ashby", "smartrecruiters", "recruitee", "workable"];
 
-const COMPANY_SUFFIX = /\s+(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|group|plc|gmbh|ag|sa|bv|holdings)\.?$/i;
+const NAME_SUFFIX = /\s+(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|group|plc|gmbh|ag|sa|bv|holdings)\.?$/i;
 
 /**
  * The board names a company most likely uses, best first: "Acme Labs, Inc." gives "acmelabs",
@@ -694,7 +960,7 @@ export function slugGuesses(name: string): string[] {
     .replace(/[,.]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const core = plain.replace(COMPANY_SUFFIX, "").trim() || plain;
+  const core = plain.replace(NAME_SUFFIX, "").trim() || plain;
   const words = core.split(/[^a-z0-9]+/i).filter(Boolean);
   if (!words.length) return [];
   const guesses = [
