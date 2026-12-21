@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BulletCheckCard } from "@/components/BulletCheckCard";
 import { CoverLetterCard } from "@/components/CoverLetterCard";
 import { FormatCard } from "@/components/FormatCard";
@@ -31,6 +31,7 @@ import {
 import { useSettings } from "@/lib/useSettings";
 import { useStoredState } from "@/lib/useStoredState";
 import { SaveToLogCard } from "@/components/SaveToLogCard";
+import { jobSourceFor, type JobSource } from "@/lib/jobSource";
 import { ApplicationKitCard } from "@/components/ApplicationKitCard";
 import { KIT_STEPS, makeApplicationKit, type ApplicationKit, type KitStep } from "@/lib/applicationKit";
 
@@ -107,6 +108,9 @@ export default function TailorPage() {
   const [kitPref, setKitPref] = useStoredState<{ everything: boolean }>("job-helper:everything", { everything: true });
   const everything = kitPref.everything;
   const [kitStep, setKitStep] = useState<{ step: KitStep; index: number } | null>(null);
+  // The job's company, title, and link when it came from Job search or a read link.
+  const [source, setSource] = useState<JobSource | null>(null);
+  useEffect(() => setSource(jobSourceFor(inputs.jobPosting)), [inputs.jobPosting]);
 
   const setBackground = (patch: Partial<Background>) =>
     setInputs({ ...inputs, background: { ...inputs.background, ...patch } });
@@ -592,6 +596,7 @@ export default function TailorPage() {
             coverLetter={ready ? letter : ""}
             jobPosting={inputs.jobPosting}
             targetRole={inputs.background.targetRole}
+            source={source}
           />
         )}
       </div>

@@ -19,6 +19,7 @@ import { kitStem, slug } from "@/lib/companyName";
 import { friendlyMessage } from "@/lib/errors";
 import { listingPostingText, type JobListing } from "@/lib/jobSearch";
 import { addKitFiles } from "@/lib/kitFiles";
+import { saveJob } from "@/lib/applications";
 import { useProfileLinks } from "@/lib/profileLinks";
 import { useProjectLinks } from "@/lib/projectLinks";
 import { COST_ESTIMATE, PROVIDERS, needsModel } from "@/lib/providers";
@@ -78,6 +79,8 @@ export function BatchKitsPanel({
   const [profile, setProfile] = useState<Profile>(EMPTY_PROFILE);
   const [items, setItems] = useState<BatchItem[]>([]);
   const [running, setRunning] = useState(false);
+  // Jobs whose kit couldn't be written to the application log (storage blocked or full).
+  const [unlogged, setUnlogged] = useState(0);
   const [template, setTemplate] = useState<TemplateId>("classic");
   const [links] = useProfileLinks();
   const [projectLinks] = useProjectLinks();
@@ -102,6 +105,7 @@ export function BatchKitsPanel({
     madeFrom.current = current;
     stop.current = false;
     setRunning(true);
+    setUnlogged(0);
     if (fresh) setItems(jobs.map((job) => ({ job, status: "waiting" })));
     else for (const job of jobs) update(job.id, { status: "waiting", error: undefined, kit: undefined });
 
@@ -114,6 +118,18 @@ export function BatchKitsPanel({
         try {
           const kit = await makeApplicationKit(settings, { ...current, jobPosting: listingPostingText(job) });
           update(job.id, { status: "done", kit });
+          try {
+            saveJob({
+              company: companyOf(job),
+              role: job.title,
+              link: job.url,
+              resume: kit.result.tailoredResume,
+              coverLetter: kit.letter?.letter ?? "",
+              jobPosting: listingPostingText(job),
+            });
+          } catch {
+            setUnlogged((n) => n + 1);
+          }
         } catch (error) {
           update(job.id, { status: "failed", error: friendlyMessage(error) });
         }
@@ -273,7 +289,11 @@ export function BatchKitsPanel({
         {local
           ? "On a local model the jobs run one at a time, so this can take a while. "
           : `Each job is three requests on your own key, ${COST_ESTIMATE.fullApplication} on the default models. Two jobs run at a time. `}
-        Keep this tab open until it finishes; the kits aren&apos;t saved anywhere until you download them.
+        Keep this tab open until it finishes. Each finished kit goes to your{" "}
+        <Link href="/applications" className="link">
+          application log
+        </Link>{" "}
+        as &ldquo;Ready to apply&rdquo;, with its resume, cover letter, and job link.
       </p>
 
       {items.length > 0 && (
@@ -296,6 +316,25 @@ export function BatchKitsPanel({
             </li>
           ))}
         </ol>
+      )}
+
+      {finished > 0 && (
+        <p className="text-sm">
+          {unlogged > 0 ? (
+            <span className="text-bad">
+              {unlogged} kit{unlogged === 1 ? "" : "s"} couldn&apos;t be saved to the log. Browser storage may be full or
+              blocked, so download {unlogged === 1 ? "it" : "them"} below.
+            </span>
+          ) : (
+            <>
+              {finished} job{finished === 1 ? " is" : "s are"} in your{" "}
+              <Link href="/applications" className="link">
+                application log
+              </Link>
+              , ready to apply. Tap &ldquo;I applied&rdquo; there after you send each one.
+            </>
+          )}
+        </p>
       )}
 
       {!running && redo.length > 0 && (

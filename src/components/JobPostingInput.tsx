@@ -5,6 +5,7 @@ import { useRequest } from "@/lib/useRequest";
 import { isImage, parseJobPosting } from "@/lib/parseJobPosting";
 import { isJustALink } from "@/lib/jobLink";
 import { readJobLink } from "@/lib/readJobLink";
+import { rememberJobSource } from "@/lib/jobSource";
 import { needsModel } from "@/lib/providers";
 import { useSettings } from "@/lib/useSettings";
 
@@ -37,6 +38,7 @@ export function JobPostingInput({ text, onChange }: Props) {
       setReadingLink(true);
       try {
         const page = await readJobLink(url);
+        rememberJobSource({ link: url, company: page.company, role: page.title, jobPosting: page.text });
         onChange(page.text);
         setLink("");
         const what = [page.title, page.company && `at ${page.company}`].filter(Boolean).join(" ");
