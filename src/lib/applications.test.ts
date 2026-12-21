@@ -123,3 +123,23 @@ describe("markApplied", () => {
     expect(app).toMatchObject({ status: "applied", dateApplied: "2026-12-21", followUp: "2026-12-28" });
   });
 });
+
+describe("follow-up calendar and email", () => {
+  const app = newApplication({ company: "Acme", role: "Barista", link: "https://acme.com/j/1", dateApplied: "2026-12-21", followUp: "2026-12-28" });
+
+  it("builds a Google Calendar link for the follow-up day with the draft included", async () => {
+    const { googleCalendarUrl } = await import("./followUp");
+    const url = new URL(googleCalendarUrl(app));
+    expect(url.searchParams.get("dates")).toBe("20261228/20261229");
+    expect(url.searchParams.get("text")).toBe("Follow up: Barista at Acme");
+    expect(url.searchParams.get("details")).toContain("Subject: Following up on my application for Barista");
+    expect(googleCalendarUrl({ ...app, followUp: "" })).toBe("");
+  });
+
+  it("drafts an email and a mailto link, and puts the draft in the .ics", async () => {
+    const { followUpEmail, followUpMailto } = await import("./followUp");
+    expect(followUpEmail(app).body).toContain("applied for Barista at Acme on 2026-12-21");
+    expect(followUpMailto(app)).toMatch(/^mailto:\?subject=Following%20up/);
+    expect(followUpIcs(app)).toContain("Draft follow-up email");
+  });
+});

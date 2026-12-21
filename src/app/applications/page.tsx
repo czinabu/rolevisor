@@ -1,6 +1,7 @@
 "use client";
 
 import { DownloadPanel } from "@/components/DownloadPanel";
+import { FollowUpPanel } from "@/components/FollowUpPanel";
 import { InterviewPrepCard } from "@/components/InterviewPrepCard";
 import { PageHeader } from "@/components/PageHeader";
 import { useEffect, useRef, useState } from "react";
@@ -14,7 +15,6 @@ import {
   addDays,
   ago,
   download,
-  followUpIcs,
   isDue,
   markApplied,
   newApplication,
@@ -31,6 +31,7 @@ export default function ApplicationsPage() {
   const [filter, setFilter] = useState<ApplicationStatus | "all">("all");
   const [editing, setEditing] = useState<Application | null>(null);
   const [message, setMessage] = useState("");
+  const [reminder, setReminder] = useState<Application | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // What Interview prep draws on when a job has no saved resume: the one on the Tailor page.
   const { settings } = useSettings();
@@ -199,7 +200,14 @@ export default function ApplicationsPage() {
                       Open the job
                     </a>
                   )}
-                  <button className="btn" onClick={() => save(markApplied(a))}>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      const sent = markApplied(a);
+                      save(sent);
+                      setReminder(sent);
+                    }}
+                  >
                     I applied
                   </button>
                 </span>
@@ -208,6 +216,8 @@ export default function ApplicationsPage() {
           </ul>
         </section>
       )}
+
+      {reminder && <FollowUpPanel app={reminder} onClose={() => setReminder(null)} />}
 
       {editing && <Editor app={editing} onSave={save} onCancel={() => setEditing(null)} />}
 
@@ -233,7 +243,10 @@ export default function ApplicationsPage() {
                   onChange={(e) => {
                     const status = e.target.value as ApplicationStatus;
                     // Leaving "Ready to apply" means it was sent: date it and set the follow-up.
-                    save(a.status === "ready" && status !== "ready" ? { ...markApplied(a), status } : { ...a, status });
+                    const leaving = a.status === "ready" && status !== "ready";
+                    const next = leaving ? { ...markApplied(a), status } : { ...a, status };
+                    save(next);
+                    if (leaving && status === "applied") setReminder(next);
                   }}
                 >
                   {Object.entries(STATUSES).map(([v, l]) => (
@@ -253,14 +266,8 @@ export default function ApplicationsPage() {
                     {a.followUp >= today() && (
                       <button
                         className="link"
-                        title="Download a calendar reminder for the follow-up date"
-                        onClick={() =>
-                          download(
-                            `follow-up-${(a.company || a.role || "job").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.ics`,
-                            followUpIcs(a),
-                            "text/calendar",
-                          )
-                        }
+                        title="Add the follow-up to Google Calendar, Outlook or Apple Calendar"
+                        onClick={() => setReminder(a)}
                       >
                         Add to calendar
                       </button>
