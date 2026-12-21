@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { Loading } from "@/components/Loading";
 import { FreeBadge } from "@/components/FreeLabel";
 import { useRequest } from "@/lib/useRequest";
 import { useStoredState } from "@/lib/useStoredState";
 import { ROLE_FINDER_TITLES_KEY, searchJobs } from "@/lib/searchJobs";
+import { scoreJobs, sortByFit } from "@/lib/rankJobs";
 import {
   ATS_LABELS,
   FEEDS,
@@ -80,6 +81,8 @@ export default function JobSearchPage() {
   const [boardError, setBoardError] = useState("");
   const [roleFinderTitles, setRoleFinderTitles] = useState<string[]>([]);
   const ran = useRef(false);
+  const [resume, setResume] = useState("");
+  const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
 
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
@@ -107,6 +110,7 @@ export default function JobSearchPage() {
     ran.current = true;
     const fromRoleFinder = readJson<{ titles?: string[] }>(ROLE_FINDER_TITLES_KEY)?.titles ?? [];
     setRoleFinderTitles(fromRoleFinder);
+    setResume(readJson<{ resume?: string }>("job-helper:inputs")?.resume ?? "");
     let current = form;
     if (!form.seeded && !form.titles.trim()) {
       const target = readJson<{ background?: { targetRole?: string } }>("job-helper:inputs")?.background?.targetRole ?? "";
@@ -157,6 +161,14 @@ export default function JobSearchPage() {
     }
     router.push("/tailor");
   }
+
+  // Scored here in the browser against the saved resume; the resume is never sent to the server.
+  const scored = useMemo(() => {
+    if (!result || !resume.trim()) return null;
+    const ranked = scoreJobs(result.jobs, resume);
+    return sortBy === "fit" ? sortByFit(ranked) : ranked;
+  }, [result, resume, sortBy]);
+  const rows = scored ?? (result?.jobs ?? []).map((job) => ({ job, score: null as number | null, missing: [] as string[] }));
 
   const failed = result?.sources.filter((s) => !s.ok) ?? [];
   const allFailed = !!result && result.sources.length > 0 && failed.length === result.sources.length;
@@ -401,8 +413,27 @@ export default function JobSearchPage() {
             </p>
           )}
 
+          {result.jobs.length > 0 && !scored && (
+            <p className="rounded-lg border bg-card p-3 text-sm">
+              Add your resume on the{" "}
+              <Link href="/tailor" className="link">
+                Tailor page
+              </Link>{" "}
+              and these jobs will be ranked by how well they fit it, best first.
+            </p>
+          )}
+          {scored && result.jobs.length > 1 && (
+            <label className="flex items-center gap-2 text-sm">
+              <span className="font-medium">Sort by</span>
+              <select className="field w-auto" value={sortBy} onChange={(e) => setSortBy(e.target.value as "fit" | "newest")}>
+                <option value="fit">Best fit for my resume</option>
+                <option value="newest">Newest first</option>
+              </select>
+            </label>
+          )}
+
           <ul className="space-y-3">
-            {result.jobs.slice(0, shown).map((job) => (
+            {rows.slice(0, shown).map(({ job, score, missing }) => (
               <li key={job.id} className="card space-y-2 p-4">
                 <div className="space-y-0.5">
                   <h3 className="font-semibold tracking-tight">
@@ -418,6 +449,18 @@ export default function JobSearchPage() {
                     {[posted(job.postedAt), `via ${job.source}`].filter(Boolean).join(" · ")}
                   </p>
                 </div>
+                {score !== null && (
+                  <p className="text-xs">
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-medium ${
+                        score >= 60 ? "bg-good-soft text-good" : "bg-card text-muted border border-line"
+                      }`}
+                    >
+                      {score}% keyword match
+                    </span>
+                    {missing.length > 0 && <span className="text-muted"> · Missing: {missing.join(", ")}</span>}
+                  </p>
+                )}
                 {job.matchedKeywords.length > 0 && (
                   <p className="flex flex-wrap gap-1.5 text-xs">
                     {job.matchedKeywords.map((k) => (
@@ -439,9 +482,9 @@ export default function JobSearchPage() {
             ))}
           </ul>
 
-          {shown < result.jobs.length && (
+          {shown < rows.length && (
             <button type="button" className="btn-secondary w-full" onClick={() => setShown(shown + PAGE)}>
-              Show more ({result.jobs.length - shown} left)
+              Show more ({rows.length - shown} left)
             </button>
           )}
         </section>
