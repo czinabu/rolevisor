@@ -21,14 +21,22 @@ import { EMPTY_SEEN, SEEN_JOBS_KEY, recordSearch, type SeenJobs } from "@/lib/se
 import { ROLE_FINDER_TITLES_KEY, checkBoards, searchJobs } from "@/lib/searchJobs";
 import { candidateBoards, keepChecked, mergeSuggested, type SuggestCompaniesResult } from "@/lib/suggestCompanies";
 import { scoreJobs, sortByFit } from "@/lib/rankJobs";
+import { searchWebForJobs } from "@/lib/claude";
+import { readJobLink } from "@/lib/readJobLink";
+import { friendlyMessage } from "@/lib/errors";
+import { WEB_SEARCH_COST, WEB_TITLES, formatCost, readWebJobs, splitWebJobs, webSearchCost } from "@/lib/webJobs";
 import {
   ATS_LABELS,
+  DESCRIPTION_CHARS,
   FEEDS,
+  MAX_BOARDS,
+  MAX_RESULTS,
   STARTER_BOARDS,
   boardFromLink,
   boardKey,
   MAX_TERMS,
   daysAgo,
+  filterJobs,
   isUndated,
   listingPostingText,
   splitTerms,
@@ -56,6 +64,20 @@ interface Form {
   hideApplied: boolean;
   /** Set once the titles have been filled in from Role finder or the target role. */
   seeded: boolean;
+  /** Also search the whole web with Claude. Costs the person a few cents, so it's off until they pick it. */
+  webSearch?: boolean;
+}
+
+/** What the last web search added, so the person can judge whether it was worth paying for. */
+interface WebOutcome {
+  /** Matching jobs that only web search turned up. */
+  extra: number;
+  /** Companies found on boards Rolevisor can read for free, not on the list yet. */
+  companies: Board[];
+  /** Dollars, or null when the model's price isn't known. */
+  cost: number | null;
+  searches: number;
+  error?: string;
 }
 
 const EMPTY_FORM: Form = {
@@ -74,6 +96,36 @@ const EMPTY_FORM: Form = {
 };
 
 const PAGE = 25;
+
+/**
+ * Web search only gives a line about each posting. Reads the full posting (for free, through
+ * Rolevisor's link reader) so ranking, tailoring, and kits work from the real text. A page that
+ * can't be read keeps its one-line summary.
+ */
+async function withFullText(jobs: JobListing[]): Promise<JobListing[]> {
+  const out = [...jobs];
+  let next = 0;
+  async function worker() {
+    while (next < out.length) {
+      const i = next++;
+      try {
+        const read = await readJobLink(out[i].url);
+        const text = read.text.trim();
+        if (text.length > out[i].description.length) {
+          out[i] = {
+            ...out[i],
+            company: out[i].company || read.company,
+            description: text.length > DESCRIPTION_CHARS ? `${text.slice(0, DESCRIPTION_CHARS).trimEnd()}…` : text,
+          };
+        }
+      } catch {
+        // Keep the summary.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, worker));
+  return out;
+}
 
 interface SavedBoards {
   /** The person's list, or null for the starter list. */
@@ -147,14 +199,24 @@ export default function JobSearchPage() {
   const [resume, setResume] = useState("");
   const [sortBy, setSortBy] = useState<"fit" | "newest">("fit");
   const [apps] = useApplications();
+  // Web search is a Claude tool, so local models can't do it.
+  const webReady = settings.provider === "claude" && !!settings.apiKey.trim();
+  const webOn = !!form.webSearch && webReady;
+  const [web, setWeb] = useState<WebOutcome | null>(null);
+  // Jobs that came from web search, to label them in the list.
+  const [webIds, setWebIds] = useState<Set<string>>(new Set());
+
   const canAsk = settingsLoaded && !needsModel(settings);
   const [extraTitles, setExtraTitles] = useState<string[]>([]);
   const [similarNote, setSimilarNote] = useState("");
 
   const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
 
-  function run(current: Form = form, list: Board[] = boards) {
+  /** Web search only runs when the person presses Search, never on its own when the page opens. */
+  function run(current: Form = form, list: Board[] = boards, useWeb = false) {
     setShown(PAGE);
+    setWeb(null);
+    setWebIds(new Set());
     return request.run(async () => {
       let titles = splitTerms(current.titles);
       let extra: string[] = [];
@@ -169,20 +231,60 @@ export default function JobSearchPage() {
       }
       setExtraTitles(extra);
       titles = [...titles, ...extra];
-      const found = await searchJobs({
-        criteria: {
-          titles,
-          location: current.location.trim(),
-          remote: current.remote,
-          keywords: splitTerms(current.keywords),
-          exclude: splitTerms(current.exclude),
-          maxAgeDays: current.maxAgeDays,
-          minSalary: current.minSalary ?? 0,
-          requireSalary: current.requireSalary ?? false,
-        },
-        boards: list,
-        feeds: current.feeds,
-      });
+      const criteria = {
+        titles,
+        location: current.location.trim(),
+        remote: current.remote,
+        keywords: splitTerms(current.keywords),
+        exclude: splitTerms(current.exclude),
+        maxAgeDays: current.maxAgeDays,
+        minSalary: current.minSalary ?? 0,
+        requireSalary: current.requireSalary ?? false,
+      };
+      let outcome: WebOutcome | null = null;
+      let webBoards: Board[] = [];
+      let webOthers: JobListing[] = [];
+      if (useWeb) {
+        try {
+          const answer = await searchWebForJobs(settings, criteria);
+          const split = splitWebJobs(readWebJobs(answer.text, answer.resultUrls));
+          const known = new Set(list.map(boardKey));
+          webBoards = split.boards.filter((b) => !known.has(boardKey(b))).slice(0, Math.max(0, MAX_BOARDS - list.length));
+          webOthers = split.others;
+          outcome = { extra: 0, companies: [], cost: webSearchCost(answer.model, answer.usage), searches: answer.usage.searches };
+        } catch (e) {
+          // The free sources still run; the page says what went wrong with web search.
+          outcome = { extra: 0, companies: [], cost: null, searches: 0, error: friendlyMessage(e) };
+        }
+      }
+      // Boards found on the web are read like any other, which gives their full, current
+      // postings and drops ones that have closed since the web saw them.
+      const [fromFree, fullOthers] = await Promise.all([
+        searchJobs({ criteria, boards: [...list, ...webBoards], feeds: current.feeds }),
+        withFullText(webOthers),
+      ]);
+      webOthers = fullOthers;
+      let found = fromFree;
+      if (outcome && !outcome.error) {
+        const webKeys = new Set(webBoards.map(boardKey));
+        const boardOf = (j: JobListing) => j.id.split(":").slice(0, 2).join(":");
+        const fromBoards = fromFree.jobs.filter((j) => webKeys.has(boardOf(j)));
+        // Only companies with a matching opening are worth offering to save.
+        const hiring = new Set(fromBoards.map(boardOf));
+        const companies = webBoards.filter((b) => hiring.has(boardKey(b)));
+        const all = filterJobs([...fromFree.jobs, ...webOthers], criteria);
+        const freeIds = new Set(fromFree.jobs.map((j) => j.id));
+        const fromOthers = all.filter((j) => !freeIds.has(j.id));
+        const ids = new Set([...fromBoards, ...fromOthers].map((j) => j.id));
+        outcome = { ...outcome, extra: ids.size, companies };
+        setWebIds(ids);
+        found = {
+          ...fromFree,
+          jobs: all.slice(0, MAX_RESULTS),
+          matched: fromFree.matched - fromFree.jobs.length + all.length,
+        };
+      }
+      setWeb(outcome);
       // Only a search that reached at least one source counts as a visit.
       if (found.sources.some((s) => s.ok)) {
         const update = recordSearch(seenRef.current, found.jobs.map((j) => j.id));
@@ -297,6 +399,13 @@ export default function JobSearchPage() {
     setSaved({ ...saved, boards: boards.filter((b) => boardKey(b) !== boardKey(board)) });
   }
 
+  function saveWebCompanies(companies: Board[]) {
+    const known = new Set(boards.map(boardKey));
+    const add = companies.filter((b) => !known.has(boardKey(b)));
+    setSaved({ boards: [...boards, ...add].slice(0, MAX_BOARDS) });
+    if (web) setWeb({ ...web, companies: [] });
+  }
+
   function toggleFeed(feed: FeedId) {
     set({ feeds: form.feeds.includes(feed) ? form.feeds.filter((f) => f !== feed) : [...form.feeds, feed] });
   }
@@ -385,7 +494,7 @@ export default function JobSearchPage() {
         className="card space-y-4 p-4 sm:p-5"
         onSubmit={(e) => {
           e.preventDefault();
-          void run();
+          void run(form, boards, webOn);
         }}
       >
         <label className="block space-y-1.5 text-sm">
@@ -597,6 +706,37 @@ export default function JobSearchPage() {
           </div>
         </details>
 
+        <div className="space-y-1 rounded-md border border-line p-3 text-sm">
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={webOn}
+              disabled={!webReady}
+              onChange={(e) => set({ webSearch: e.target.checked })}
+            />
+            <span>
+              <span className="font-medium">Also search the whole web with Claude</span>
+              <span className="block text-xs text-muted">
+                Finds openings at companies that aren&apos;t on your list, on the sites they take applications on
+                (Greenhouse, Lever, Ashby, Workday, iCIMS, SmartRecruiters, and more). Uses your Claude API key and costs{" "}
+                {WEB_SEARCH_COST}, so it only runs when you press Search. Only your search terms are sent, never your
+                resume.
+                {splitTerms(form.titles).length > WEB_TITLES && ` It looks for your first ${WEB_TITLES} titles.`}
+              </span>
+              {settingsLoaded && !webReady && (
+                <span className="block text-xs text-muted">
+                  {settings.provider === "claude" ? "Add a Claude API key in " : "Local models can't search the web. Switch to Claude in "}
+                  <Link href="/settings" className="link">
+                    Settings
+                  </Link>{" "}
+                  to use this.
+                </span>
+              )}
+            </span>
+          </label>
+        </div>
+
         {(picking || pickNote) && (
           <p className={`text-sm ${pickNote && !pickNote.ok ? "text-bad" : "text-muted"}`} role="status">
             {picking ? "Picking companies that fit your resume..." : pickNote?.text}
@@ -621,7 +761,16 @@ export default function JobSearchPage() {
 
       {picking && !busy && <Loading message="Picking companies for you..." hint="Asking your model for employers that fit your resume, then checking their job boards." />}
 
-      {busy && <Loading message="Looking up open jobs..." hint="Checking each company's board. This takes a few seconds." />}
+      {busy && (
+        <Loading
+          message="Looking up open jobs..."
+          hint={
+            webOn
+              ? "Searching the web with Claude, then checking each company's board. This takes up to a minute."
+              : "Checking each company's board. This takes a few seconds."
+          }
+        />
+      )}
 
       {error && (
         <p role="alert" className="whitespace-pre-line rounded-lg border border-bad/40 bg-bad-soft p-3 text-sm text-bad">
@@ -671,6 +820,48 @@ export default function JobSearchPage() {
               </details>
             )}
           </div>
+
+          {web && (
+            <div className="space-y-2 rounded-lg border bg-card p-3 text-sm">
+              {web.error ? (
+                <p>
+                  <span className="font-medium">Web search didn&apos;t run:</span> {web.error} The results below are from
+                  the free sources only.
+                </p>
+              ) : (
+                <p>
+                  <span className="font-medium">
+                    {web.extra > 0
+                      ? `Web search found ${web.extra} matching job${web.extra === 1 ? "" : "s"} the free sources didn't have`
+                      : "Web search didn't find anything the free sources missed this time"}
+                  </span>
+                  {web.cost !== null
+                    ? `, for about ${formatCost(web.cost)}`
+                    : ` (${web.searches} search${web.searches === 1 ? "" : "es"})`}
+                  .{web.extra === 0 && " You can leave it off for searches like this one."}
+                </p>
+              )}
+              {web.companies.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    {web.companies.length === 1
+                      ? `${web.companies[0].name} can be checked for free from now on.`
+                      : `${web.companies.length} of those companies (${web.companies
+                          .slice(0, 4)
+                          .map((b) => b.name)
+                          .join(", ")}${web.companies.length > 4 ? ", ..." : ""}) can be checked for free from now on.`}
+                  </span>
+                  {boards.length < MAX_BOARDS ? (
+                    <button type="button" className="link" onClick={() => saveWebCompanies(web.companies)}>
+                      Add {web.companies.length === 1 ? "it" : "them"} to my list
+                    </button>
+                  ) : (
+                    <span className="text-xs text-muted">Your list is full ({MAX_BOARDS}). Remove some to add these.</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {allFailed && (
             <p className="text-sm text-muted">The job boards may be down or slow right now. Try again in a few minutes.</p>
@@ -786,6 +977,11 @@ export default function JobSearchPage() {
                     <a href={job.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
                       {job.title}
                     </a>
+                    {webIds.has(job.id) && (
+                      <span className="ml-2 rounded-full border border-line px-2 py-0.5 align-middle text-xs font-medium text-muted">
+                        Found by web search
+                      </span>
+                    )}
                     {newIds.has(job.id) && (
                       <span className="ml-2 rounded-full bg-good-soft px-2 py-0.5 align-middle text-xs font-medium text-good">
                         New
