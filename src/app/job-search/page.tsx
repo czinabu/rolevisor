@@ -23,6 +23,7 @@ import {
   boardFromLink,
   boardKey,
   daysAgo,
+  isUndated,
   listingPostingText,
   splitTerms,
   type Board,
@@ -39,6 +40,9 @@ interface Form {
   keywords: string;
   exclude: string;
   maxAgeDays: number;
+  /** Minimum yearly pay in US dollars; 0 means no minimum. */
+  minSalary: number;
+  requireSalary: boolean;
   feeds: FeedId[];
   /** Leave out jobs already marked applied (or further along) in the application log. */
   hideApplied: boolean;
@@ -53,6 +57,8 @@ const EMPTY_FORM: Form = {
   keywords: "",
   exclude: "",
   maxAgeDays: 30,
+  minSalary: 0,
+  requireSalary: false,
   feeds: ["remotive", "jobicy", "himalayas", "remoteok", "themuse"],
   hideApplied: true,
   seeded: false,
@@ -76,6 +82,11 @@ function posted(iso: string): string {
   if (d === 1) return "Posted yesterday";
   if (d < 60) return `Posted ${d} days ago`;
   return `Posted ${Math.round(d / 30)} months ago`;
+}
+
+function payRange(min: number, max: number): string {
+  const k = (n: number) => `$${Math.round(n / 1000)}k`;
+  return min === max ? k(min) : `${k(min)}–${k(max)}`;
 }
 
 /** The feed's own site, so listings link back to where they came from (Himalayas and Remote OK ask for it). */
@@ -126,6 +137,8 @@ export default function JobSearchPage() {
           keywords: splitTerms(current.keywords),
           exclude: splitTerms(current.exclude),
           maxAgeDays: current.maxAgeDays,
+          minSalary: current.minSalary ?? 0,
+          requireSalary: current.requireSalary ?? false,
         },
         boards,
         feeds: current.feeds,
@@ -347,6 +360,31 @@ export default function JobSearchPage() {
               <option value={90}>The last 3 months</option>
               <option value={0}>Any time</option>
             </select>
+          </label>
+          <label className="block space-y-1.5 text-sm">
+            <span className="font-medium">Minimum pay a year</span>
+            <select
+              className="field"
+              value={form.minSalary ?? 0}
+              onChange={(e) => set({ minSalary: Number(e.target.value) })}
+            >
+              <option value={0}>No minimum</option>
+              {[40, 60, 80, 100, 120, 150, 200].map((k) => (
+                <option key={k} value={k * 1000}>
+                  ${k},000 or more
+                </option>
+              ))}
+            </select>
+            {(form.minSalary ?? 0) > 0 && (
+              <label className="flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={form.requireSalary ?? false}
+                  onChange={(e) => set({ requireSalary: e.target.checked })}
+                />
+                Hide jobs that don&apos;t list pay (most don&apos;t)
+              </label>
+            )}
           </label>
         </div>
 
@@ -632,6 +670,14 @@ export default function JobSearchPage() {
                       </a>
                     ) : (
                       job.source
+                    )}
+                    {job.salaryMin !== undefined && job.salaryMax !== undefined && (
+                      <span> · {payRange(job.salaryMin, job.salaryMax)}</span>
+                    )}
+                    {isUndated(job) && (
+                      <span className="ml-2 rounded-full border border-line px-2 py-0.5" title="The posting doesn't say when it went up, so it may be old">
+                        Date not listed
+                      </span>
                     )}
                   </p>
                 </div>
